@@ -68,7 +68,15 @@ The one place this plugin is **not** stock Vibe is `--hermes-native`, which bypa
 
 If Mistral's classifier requires the Vibe agent loop to have run, that bypass is what would move usage to the API allowance. To fall back to unambiguously stock Vibe, remove `--hermes-native` from `VibeTransport.default_args` in `__init__.py`: that tuple is the one place that picks the mode. Vibe's agent loop then answers each turn through Hermes' generic ACP client. Vibe's own tools stay disabled and Hermes' tools are described in the prompt text instead, so you lose structured tool calls and live text streaming, and pay the harness's prompt overhead. Model selection stays session-only: it is never written to your Vibe config.
 
-Verify empirically after a billing-period reset: note the Vibe Code budget percentage and the API usage figure, run several turns, and re-check. If Vibe moved and API did not, the carve-out applies.
+To see which figure native mode moves on your own account, follow this protocol:
+
+1. After a billing-period reset, note the Vibe Code budget percentage and the API usage figure.
+2. Run N turns in native mode (with `--hermes-native`, the default), and nothing else on that Mistral account during the window.
+3. Sum the `Vibe ACP usage:` lines of `~/.hermes/logs/agent.log` for that window: one INFO line per successful model call (a failed call writes none), with its model, mode, call type and token counts; `cached_tokens` are the provider's cache hits. Hermes rotates that file, so include `agent.log.1` and older files that cover the window.
+4. Re-check both figures and write down which one moved: the Vibe Code budget, the API usage, or both.
+5. Repeat in stock mode (without `--hermes-native`, where no usage line is written: count turns instead).
+
+With Vibe 2.24.5 the plugin cannot read the budget itself, so note both figures yourself.
 
 ## Timeouts
 

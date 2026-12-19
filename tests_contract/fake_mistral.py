@@ -37,7 +37,7 @@ def tool_call(index=None):
     return call
 
 
-def completion(scenario, model):
+def completion(scenario, model, usage=USAGE):
     """The non-streamed chat.completion object of a scenario."""
     if scenario == "tool_call":
         message, finish = {"role": "assistant", "content": "", "tool_calls": [tool_call()]}, "tool_calls"
@@ -46,7 +46,7 @@ def completion(scenario, model):
     else:
         message, finish = {"role": "assistant", "content": "OK"}, "stop"
     return {"id": "fake-1", "object": "chat.completion", "created": 0, "model": model,
-            "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": USAGE}
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
 
 
 def chunk(model, delta, finish=None, usage=None):
@@ -58,14 +58,14 @@ def chunk(model, delta, finish=None, usage=None):
     return body
 
 
-def stream_chunks(scenario, model):
+def stream_chunks(scenario, model, usage=USAGE):
     """The chunks of a streamed answer, in order; the last one carries finish_reason and usage."""
     if scenario == "tool_call":
-        return [chunk(model, {"tool_calls": [tool_call(0)]}), chunk(model, {}, "tool_calls", USAGE)]
+        return [chunk(model, {"tool_calls": [tool_call(0)]}), chunk(model, {}, "tool_calls", usage)]
     if scenario == "stream":
         parts = [chunk(model, {"content": part}) for part in STREAM_PARTS[:-1]]
-        return parts + [chunk(model, {"content": STREAM_PARTS[-1]}, "stop", USAGE)]
-    return [chunk(model, {"content": "O"}), chunk(model, {"content": "K"}, "stop", USAGE)]
+        return parts + [chunk(model, {"content": STREAM_PARTS[-1]}, "stop", usage)]
+    return [chunk(model, {"content": "O"}), chunk(model, {"content": "K"}, "stop", usage)]
 
 
 def sse(event):
@@ -75,7 +75,7 @@ def sse(event):
 class FakeMistral:
     """A running fake server; call stop() when done (tests register it with addCleanup)."""
 
-    def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None):
+    def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None, usage=None):
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
         if sign_in not in (None, *SIGN_IN_OUTCOMES):
@@ -86,6 +86,7 @@ class FakeMistral:
         self.error_times = error_times
         self.sign_in = sign_in
         self.sign_in_key = sign_in_key
+        self.usage = usage
         self.sign_in_polls = 0
         self.requests = []
         self.completions = 0
@@ -115,6 +116,10 @@ class FakeMistral:
         with self.lock:
             self.requests.append(entry)
         return data
+
+    def answer_usage(self):
+        """The usage of every answer: the `usage` dict given to the fake, else USAGE."""
+        return self.usage if isinstance(self.usage, dict) else USAGE
 
     def next_completion(self):
         with self.lock:
@@ -187,7 +192,7 @@ def make_handler(fake):
             elif scenario == "slow" and fake.stopping.wait(SLOW_ANSWER_DELAY):
                 return
             else:
-                self.send_json(200, completion(scenario, model))
+                self.send_json(200, completion(scenario, model, fake.answer_usage()))
 
         def send_json(self, status, payload):
             data = json.dumps(payload).encode("utf-8")
@@ -237,7 +242,7 @@ def make_handler(fake):
                 self.start_stream()
             except OSError:
                 return
-            for index, event in enumerate(stream_chunks(scenario, model)):
+            for index, event in enumerate(stream_chunks(scenario, model, fake.answer_usage())):
                 if index and scenario == "slow" and fake.stopping.wait(SLOW_CHUNK_GAP):
                     return
                 if not self.write_chunk(sse(event)):

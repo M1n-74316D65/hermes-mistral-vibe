@@ -3,6 +3,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace as NS
@@ -13,6 +14,8 @@ IDLE_ENV = "MISTRAL_ACP_IDLE_TIMEOUT"
 STALL_MARGIN = 5.0  # lets Vibe report its own timeout first
 
 log = logging.getLogger("agent.vibe_acp")
+_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
+_AFFINITY = re.compile(r"[0-9a-f]{64}")
 
 
 def repair_launcher(command, default):
@@ -87,6 +90,34 @@ def affinity_key():
     except UnicodeEncodeError:
         return None
     return hashlib.sha256(data).hexdigest()
+
+
+def _count(usage, name):
+    """A token count of Vibe's usage as written in the usage line: a non-negative int, else `?`."""
+    value = usage.get(name) if isinstance(usage, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return str(value)
+    return "?"
+
+
+def usage_line(result, *, stream, messages, affinity):
+    """The usage line of one successful call: a checked model name, fixed words, counts and a hash prefix.
+
+    Built from Vibe's result and the call's own values only: never a key, a session id or any message, tool or
+    reasoning text, so the line is safe in agent.log.
+    """
+    result = result if isinstance(result, dict) else {}
+    model = result.get("model")
+    if not (isinstance(model, str) and _MODEL_NAME.fullmatch(model)):
+        model = "other"
+    usage = result.get("usage")
+    secondary = (isinstance(messages, list) and messages and isinstance(messages[-1], dict)
+                 and messages[-1].get("role") == "tool")
+    prefix = affinity[:12] if isinstance(affinity, str) and _AFFINITY.fullmatch(affinity) else "none"
+    return (f"Vibe ACP usage: model={model} mode={'stream' if stream else 'nonstream'} "
+            f"call_type={'secondary_call' if secondary else 'main_call'} "
+            f"prompt_tokens={_count(usage, 'prompt_tokens')} completion_tokens={_count(usage, 'completion_tokens')} "
+            f"cached_tokens={_count(usage, 'cached_tokens')} affinity={prefix}")
 
 
 def response_from_wire(result, *, stream):
@@ -172,7 +203,10 @@ def client_class(base, stream_context, live, warm=None):
                 result = request(METHOD, payload, text_parts=live.StreamText(sink) if sink is not None else None)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")
-                return response_from_wire(result, stream=stream)
+                response = response_from_wire(result, stream=stream)
+                # One INFO line per successful call (Hermes writes INFO to agent.log): counts only, never content.
+                log.info("%s", usage_line(result, stream=stream, messages=messages, affinity=affinity))
+                return response
 
             def complete(sink):
                 home = _pool_home() if warm is not None else None
