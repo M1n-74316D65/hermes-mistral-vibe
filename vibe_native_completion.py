@@ -2,11 +2,15 @@
 import asyncio
 from contextlib import aclosing
 import json
+import math
 from time import perf_counter
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 METHOD = "hermes/v1/complete"
+
+_timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
+DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
 
 
 def file_result_for_model(raw):
@@ -79,6 +83,23 @@ def prepare_tools(rows, tool_type):
     return tools
 
 
+def resolve_timeouts(params):
+    """(first_token, idle, total) seconds from params["timeouts"], each bounded, else the default."""
+    raw = params.get("timeouts")
+    if not isinstance(raw, dict):
+        return DEFAULT_TIMEOUTS
+    bounds = (("firstToken", 3600), ("idle", 3600), ("total", 86400))
+    resolved = []
+    for (key, limit), default in zip(bounds, DEFAULT_TIMEOUTS):
+        value = raw.get(key)
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and 1 <= value <= limit and math.isfinite(value)):
+            resolved.append(float(value))
+        else:
+            resolved.append(default)
+    return tuple(resolved)
+
+
 def install(agent_class):
     from acp import RequestError
     from acp.schema import AgentMessageChunk, AgentThoughtChunk, TextContentBlock
@@ -136,18 +157,21 @@ def install(agent_class):
                        temperature=params.get("temperature", model.temperature),
                        max_tokens=params.get("maxTokens"), extra_headers=loop._get_extra_headers(provider),
                        metadata=metadata)
+        first_token, idle, total = resolve_timeouts(params)
+        bound = total
         started = perf_counter()
-        idle_seconds = 35.0  # Bound silent vendor retries; streamed progress has a fresh window.
         try:
             if params.get("stream"):
                 result = None
                 message_id = str(uuid4())
+                bound = first_token
                 async with aclosing(loop.backend.complete_streaming(**request)) as chunks:
-                    async with asyncio.timeout(idle_seconds) as watchdog:
+                    async with _timeout(first_token) as watchdog:
                         async for part in chunks:
                             message = part.message
                             if message.content or message.reasoning_content or message.tool_calls:
-                                watchdog.reschedule(asyncio.get_running_loop().time() + idle_seconds)
+                                bound = idle
+                                watchdog.reschedule(asyncio.get_running_loop().time() + idle)
                             if text := message.content:
                                 await self.client.session_update(session_id=session.id, update=AgentMessageChunk(
                                     session_update="agent_message_chunk", message_id=message_id,
@@ -164,10 +188,10 @@ def install(agent_class):
                                 ))
                             result = part if result is None else result + part
             else:
-                async with asyncio.timeout(idle_seconds):
+                async with _timeout(total):
                     result = await loop.backend.complete(**request)
         except TimeoutError as exc:
-            raise InvalidRequestError("Mistral Vibe sent no completion progress for 35 seconds") from exc
+            raise InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds") from exc
         if result is None or result.usage is None:
             raise InvalidRequestError("Vibe backend returned no accounted completion")
         loop._update_stats(usage=result.usage, time_seconds=perf_counter() - started)

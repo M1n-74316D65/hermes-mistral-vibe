@@ -1,10 +1,17 @@
 """Hermes-side client for structured inference through the local Vibe ACP extension."""
+import logging
+import math
+import os
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace as NS
 
 METHOD = "_hermes/v1/complete"
-STALL_SECONDS = 40.0
+FIRST_TOKEN_ENV = "MISTRAL_ACP_FIRST_TOKEN_TIMEOUT"
+IDLE_ENV = "MISTRAL_ACP_IDLE_TIMEOUT"
+STALL_MARGIN = 5.0  # lets Vibe report its own timeout first
+
+log = logging.getLogger("agent.vibe_acp")
 
 
 def repair_launcher(command, default):
@@ -40,6 +47,25 @@ def stable_command_key(command):
             and parts[-2:] == ("mistral-acp", "vibe-acp-local")):
         return "<plugin>/vibe-acp-local"
     return str(command)
+
+
+def read_timeouts(environ):
+    """The stream windows Hermes sends to Vibe, from the operator's environment."""
+    timeouts = {}
+    for key, name, default in (("firstToken", FIRST_TOKEN_ENV, 120.0), ("idle", IDLE_ENV, 35.0)):
+        raw = environ.get(name)
+        value = default
+        if raw:
+            try:
+                parsed = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                parsed = math.nan
+            if math.isfinite(parsed) and 1 <= parsed <= 3600:
+                value = parsed
+            else:
+                log.warning("Ignoring invalid %s; using %gs", name, default)
+        timeouts[key] = value
+    return timeouts
 
 
 def response_from_wire(result, *, stream):
@@ -108,6 +134,7 @@ def client_class(base, stream_context, live, warm=None):
             ]
             seconds = max((t for t in candidates if isinstance(t, (int, float)) and t > 0), default=120.0)
             deadline = monotonic() + seconds
+            timeouts = read_timeouts(os.environ)
 
             def invoke(session, request, sink):
                 self._select_requested_model(session, request, requested)
@@ -117,6 +144,7 @@ def client_class(base, stream_context, live, warm=None):
                     payload["temperature"] = options["temperature"]
                 if (limit := options.get("max_tokens") or options.get("max_completion_tokens")) is not None:
                     payload["maxTokens"] = limit
+                payload["timeouts"] = dict(timeouts, total=max(1.0, deadline - monotonic() - 2.0))
                 result = request(METHOD, payload, text_parts=live.StreamText(sink) if sink is not None else None)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")
@@ -139,9 +167,12 @@ def client_class(base, stream_context, live, warm=None):
 
                     with warm.POOL.lease(key, create, deadline, sink) as worker:
                         def request(method, params, **kwargs):
-                            return worker.request(method, params, deadline=deadline,
-                                                  stall_seconds=STALL_SECONDS if method == METHOD else None,
-                                                  **kwargs)
+                            if method == METHOD and stream:
+                                windows = dict(first_stall_seconds=timeouts["firstToken"] + STALL_MARGIN,
+                                               stall_seconds=timeouts["idle"] + STALL_MARGIN)
+                            else:
+                                windows = dict(first_stall_seconds=None, stall_seconds=None)
+                            return worker.request(method, params, deadline=deadline, **windows, **kwargs)
                         result = invoke(worker.session, request, sink)
                         if requested:
                             option = self._model_option(worker.session)

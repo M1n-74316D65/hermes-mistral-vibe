@@ -76,11 +76,13 @@ class Worker:
                 raise self._failed() from exc
             payload = payload[sent:]
 
-    def request(self, method, params, *, deadline, text_parts=None, stall_seconds=None):
+    def request(self, method, params, *, deadline, text_parts=None, stall_seconds=None, first_stall_seconds=None):
         request_id = next(self.ids)
-        progress_deadline = monotonic() + stall_seconds if stall_seconds else deadline
+        window = stall_seconds if first_stall_seconds is None else first_stall_seconds
+        progress_deadline = monotonic() + window if window else deadline
         self._write(dict(jsonrpc='2.0', id=request_id, method=method, params=params),
                     min(deadline, progress_deadline))
+        warned = False
         while (remaining := min(deadline, progress_deadline) - monotonic()) > 0:
             try:
                 line = self.inbox.get(timeout=remaining)
@@ -88,7 +90,15 @@ class Worker:
                 break
             if line is _EOF:
                 raise self._failed()
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                msg = None
+            if not isinstance(msg, dict):
+                if not warned:
+                    warned = True
+                    log.warning('Ignored non-JSON output from Vibe ACP (%d chars)', len(line))
+                continue
             notification = msg.get('method')
             if notification:
                 if 'id' in msg:
@@ -104,6 +114,7 @@ class Worker:
                             and text and kind in ('agent_message_chunk', 'agent_thought_chunk')):
                         if stall_seconds:
                             progress_deadline = monotonic() + stall_seconds
+                            window = stall_seconds
                         if kind == 'agent_message_chunk' and text_parts is not None:
                             text_parts.append(text)
                 continue
@@ -112,7 +123,7 @@ class Worker:
                     raise RuntimeError(self.owner._request_error(method, msg['error']))
                 return msg.get('result')
         if progress_deadline < deadline:
-            raise TimeoutError(f'Vibe ACP sent no completion progress for {stall_seconds:g}s')
+            raise TimeoutError(f'Vibe ACP sent no completion progress for {window:g}s')
         raise TimeoutError(f'Timed out waiting for Vibe ACP {method}')
 
 

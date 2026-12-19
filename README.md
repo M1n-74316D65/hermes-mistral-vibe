@@ -31,6 +31,14 @@ If Mistral's classifier requires the Vibe agent loop to have run, that bypass is
 
 Verify empirically after a billing-period reset: note the Vibe Code budget percentage and the API usage figure, run several turns, and re-check. If Vibe moved and API did not, the carve-out applies.
 
+## Timeouts
+
+- `MISTRAL_ACP_FIRST_TOKEN_TIMEOUT` (default 120 seconds): how long a streamed reply may wait for its first token.
+- `MISTRAL_ACP_IDLE_TIMEOUT` (default 35 seconds): the longest silence between two streamed chunks.
+- Both accept a number of seconds from 1 to 3600; any other value is ignored with a warning in the Hermes log and the default is used.
+- Hermes reads both variables in the Hermes process environment and sends them, with the remaining request time, to Vibe in each request. Hermes itself waits 5 seconds longer than each window so that Vibe reports its own timeout first.
+- A non-streamed call has no stall window: it is bounded by Hermes' own request timeout (minus 2 seconds on the Vibe side).
+
 ## Development
 
 This provider builds on Hermes's shared `ACPClient`. Run `PYTHONPATH=/path/to/hermes-agent python3 -m unittest discover -p 'test_*.py'` and `hermes plugins validate "$PWD" --install-deps`. Compatibility with Vibe is pinned because the subprocess shim uses its Python runtime internals.
