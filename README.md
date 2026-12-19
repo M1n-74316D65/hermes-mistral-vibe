@@ -27,7 +27,7 @@ Mistral's 2026-11-23 allowance change moves usage from third-party tools onto th
 
 The one place this plugin is **not** stock Vibe is `--hermes-native`, which bypasses Vibe's coding prompt and agent loop so Hermes owns the tool loop. Vibe still authenticates, still builds the request with its own backend and request builders, and still sends it — but its agent loop does not run.
 
-If Mistral's classifier requires the Vibe agent loop to have run, that bypass is what would move usage to the API allowance. To fall back to unambiguously stock Vibe, remove `--hermes-native` from the launcher arguments in `__init__.py`. You lose structured tool calls and pay the harness's prompt overhead, but the session is then stock Vibe end to end.
+If Mistral's classifier requires the Vibe agent loop to have run, that bypass is what would move usage to the API allowance. To fall back to unambiguously stock Vibe, remove `--hermes-native` from `VibeTransport.default_args` in `__init__.py`: that tuple is the one place that picks the mode. Vibe's agent loop then answers each turn through Hermes' generic ACP client. Vibe's own tools stay disabled and Hermes' tools are described in the prompt text instead, so you lose structured tool calls and live text streaming, and pay the harness's prompt overhead. Model selection stays session-only: it is never written to your Vibe config.
 
 Verify empirically after a billing-period reset: note the Vibe Code budget percentage and the API usage figure, run several turns, and re-check. If Vibe moved and API did not, the carve-out applies.
 

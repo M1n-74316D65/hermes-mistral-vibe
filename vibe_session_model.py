@@ -37,10 +37,14 @@ def main():
             f"This local Vibe ACP extension supports {SUPPORTED_VERSION}, not {installed}. "
             "Use stock vibe-acp explicitly or review the extension for the new Vibe release."
         )
-    if "--hermes-native" in sys.argv[1:]:
-        sys.argv.remove("--hermes-native")
-    # Child-only overrides. The vendor CLI remains the owner of its sign-in;
-    # do not inherit a metered key supplied by the Hermes process.
+    # Mode gate based on PR #2 by kyoto-aircon.
+    hermes_native = "--hermes-native" in sys.argv[1:]
+    sys.argv[1:] = [arg for arg in sys.argv[1:] if arg != "--hermes-native"]
+    # Child-only overrides, in both modes. The vendor CLI remains the owner of its sign-in;
+    # do not inherit a metered key supplied by the Hermes process. Without --hermes-native,
+    # Vibe's agent loop runs, but its tools and connectors stay off and its agent profile
+    # stays `ask`: the stock default agent (accept-edits) would edit files in Hermes'
+    # workspace without asking.
     os.environ.pop("MISTRAL_API_KEY", None)
     os.environ.pop("DEBUG_MODE", None)
     os.environ["VIBE_ENABLE_TELEMETRY"] = "false"
@@ -56,12 +60,15 @@ def main():
         from vibe.app_server.protocol import ConfigWriteOpWire
         from vibe.core.config.layers.overrides import OverridesLayer
 
+        # Both modes: Vibe's own setter would write the chosen model into the
+        # user's Vibe config file; this one keeps the choice to the session.
         VibeAcpAgent.set_config_option = session_model_setter(
             VibeAcpAgent.set_config_option, ConfigWriteOpWire,
             SetSessionConfigOptionResponse, InvalidRequestError, OverridesLayer.NAME,
         )
-        install = runpy.run_path(str(Path(__file__).with_name("vibe_native_completion.py")))["install"]
-        install(VibeAcpAgent)
+        if hermes_native:
+            install = runpy.run_path(str(Path(__file__).with_name("vibe_native_completion.py")))["install"]
+            install(VibeAcpAgent)
     vibe_main()
 
 

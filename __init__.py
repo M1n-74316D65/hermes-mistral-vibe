@@ -34,6 +34,13 @@ class VibeTransport(ACPClient):
             stream.attach(process.terminate)
         return process
 
+    def _create_chat_completion(self, **kwargs):
+        # Same rule as the native client: hosted, foreign-profile and unbound
+        # multiplex requests never reach the launch user's Vibe sign-in.
+        if _native._pool_home() is None:
+            raise RuntimeError('Mistral Vibe ACP is available only in the local launch profile')
+        return super()._create_chat_completion(**kwargs)
+
     @staticmethod
     def _model_option(result):
         return next((item for item in (result or {}).get('configOptions', [])
@@ -66,7 +73,11 @@ class MistralACPProfile(ProviderProfile):
         # path or argv from a prior plugin revision or CLI installation.
         for key in ('command', 'args', 'acp_command', 'acp_args', 'cwd'):
             kwargs.pop(key, None)
-        return _client(**kwargs)
+        # VibeTransport.default_args is the one place that picks the mode. Without
+        # --hermes-native, Hermes' generic ACP path drives Vibe's own agent loop.
+        if '--hermes-native' in VibeTransport.default_args:
+            return _client(**kwargs)
+        return VibeTransport(**kwargs)
 
 
 register_provider(MistralACPProfile(
