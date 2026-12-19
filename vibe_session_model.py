@@ -1,5 +1,6 @@
-"""Version-scoped Vibe launcher: temporary model selection and opt-in Hermes inference."""
-from importlib.metadata import version
+"""Version-scoped Vibe launcher: capability probe, temporary model selection and opt-in Hermes inference."""
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import runpy
@@ -7,6 +8,68 @@ import sys
 
 
 SUPPORTED_VERSION = "2.24.5"
+VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
+# Every Vibe internal this launcher and vibe_native_completion.py patch or call, as "<module>:<attribute path>".
+# doctor.py reads this list too.
+REQUIRED_SYMBOLS = (
+    "acp:RequestError",
+    "acp.schema:AgentMessageChunk",
+    "acp.schema:AgentThoughtChunk",
+    "acp.schema:TextContentBlock",
+    "acp.schema:SetSessionConfigOptionResponse",
+    "vibe.acp.entrypoint:main",
+    "vibe.acp.agent:VibeAcpAgent.ext_method",
+    "vibe.acp.agent:VibeAcpAgent.prompt",
+    "vibe.acp.agent:VibeAcpAgent.set_config_option",
+    "vibe.acp.agent:VibeAcpAgent._get_session",
+    "vibe.acp.agent:VibeAcpAgent._config_options",
+    "vibe.acp.exceptions:InvalidRequestError",
+    "vibe.app_server._legacy_session_runtime:LegacySessionRuntimeController._open_runtime",
+    "vibe.app_server.protocol:ConfigWriteOpWire",
+    "vibe.core.config:DEFAULT_MISTRAL_API_ENV_KEY",
+    "vibe.core.config.layers.overrides:OverridesLayer.NAME",
+    "vibe.core.tools.mcp.registry:MCPRegistry.get_tools_async",
+    "vibe.core.types:AvailableTool",
+    "vibe.core.types:LLMMessage",
+    "vibe.core.agent_loop._loop:AgentLoop._build_backend_metadata",
+    "vibe.core.agent_loop._loop:AgentLoop._get_extra_headers",
+    "vibe.core.agent_loop._loop:AgentLoop._update_stats",
+    "vibe.core.llm.backend.mistral:MistralBackend.complete",
+    "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
+)
+INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
+_NOT_IMPORTED = object()
+
+
+def probe_symbols():
+    """Return the REQUIRED_SYMBOLS entries this Vibe lacks, in order. Never raises.
+
+    An entry is missing when importing its module raises any Exception, or when looking up one attribute of its
+    path fails (absent, or the lookup itself raises).
+    """
+    modules = {}
+    missing = []
+    for entry in REQUIRED_SYMBOLS:
+        module_name, _, path = entry.partition(":")
+        if module_name not in modules:
+            try:
+                modules[module_name] = import_module(module_name)
+            except Exception:
+                modules[module_name] = _NOT_IMPORTED
+        target = modules[module_name]
+        if target is _NOT_IMPORTED:
+            missing.append(entry)
+            continue
+        try:
+            for part in path.split("."):
+                target = getattr(target, part)
+        except Exception:
+            missing.append(entry)
+    return missing
+
+
+def _validated():
+    return ", ".join(VALIDATED_VERSIONS)
 
 
 def session_model_setter(original, operation, response, invalid_request, layer):
@@ -31,11 +94,31 @@ def session_model_setter(original, operation, response, invalid_request, layer):
 
 
 def main():
-    installed = version("mistral-vibe")
-    if installed != SUPPORTED_VERSION:
+    try:
+        installed = version("mistral-vibe")
+    except PackageNotFoundError:
         raise SystemExit(
-            f"This local Vibe ACP extension supports {SUPPORTED_VERSION}, not {installed}. "
-            "Use stock vibe-acp explicitly or review the extension for the new Vibe release."
+            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: {_validated()}."
+        ) from None
+    validated = installed in VALIDATED_VERSIONS
+    if not validated and os.environ.get("MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE") != "1":
+        raise SystemExit(
+            f"Mistral Vibe {installed} is not validated with this plugin (validated: {_validated()}). "
+            f"Install {SUPPORTED_VERSION}, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
+        )
+    # Probe only when a patch will be installed; the info flags run stock Vibe code only.
+    if not any(flag in sys.argv[1:] for flag in INFO_FLAGS):
+        missing = probe_symbols()
+        if missing:
+            raise SystemExit(
+                f"Mistral Vibe {installed} lacks internals this plugin needs: {', '.join(missing)} "
+                f"(validated: {_validated()})."
+            )
+    if not validated:
+        print(
+            f"Warning: Mistral Vibe {installed} is not validated with this plugin (validated: {_validated()}); "
+            "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1.",
+            file=sys.stderr,
         )
     # Mode gate based on PR #2 by kyoto-aircon.
     hermes_native = "--hermes-native" in sys.argv[1:]

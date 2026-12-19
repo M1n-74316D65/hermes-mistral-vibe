@@ -4,7 +4,7 @@ A community model provider that uses the local Mistral Vibe CLI over Agent Clien
 
 ## Install
 
-Requires Hermes Agent **0.23.4 or newer**, `uv`, and **Mistral Vibe 2.24.5**. The release was tested on macOS. Install and sign in to Vibe first:
+Requires Hermes Agent **0.23.4 or newer**, `uv`, and **Mistral Vibe 2.24.5**, the only Vibe version validated with this plugin. The release was tested on macOS. Install that exact version and sign in to Vibe first:
 
 ```sh
 uv tool install mistral-vibe==2.24.5
@@ -12,7 +12,29 @@ vibe --setup
 hermes plugins install Thorballer/hermes-mistral-acp --enable
 ```
 
+Vibe offers to update itself, and an update replaces 2.24.5: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`~/.vibe/config.toml`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present.
+
 Select **Mistral Vibe (ACP)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mistral-acp -m deepseek-v4-1-flash-1017`. Model choices are Mistral Large 4, GLM 5.3, GLM 5.3 Flash, and DeepSeek V4.1 Flash, subject to Vibe's session model configuration and your Mistral account. Use the Vibe CLI to configure models not offered by its default installation; the plugin will reject an unavailable model rather than silently switch. Aliases: `large`, `glm`, `glm-flash`, and `deepseek`.
+
+## Diagnose
+
+From the plugin's folder, run `./vibe-acp-local --doctor`. It prints one line per check and exits 0 only when no line says `FAIL`:
+
+```text
+check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
+OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
+OK   vibe-version: 2.24.5 (validated)
+OK   internals: 24 of 24 present
+OK   sign-in: authenticated (vibe_home_env_file)
+```
+
+- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`UV_TOOL_DIR`, `uv tool dir` or `default`).
+- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not installed as a uv tool in that folder.
+- `vibe-version`: the installed Vibe version, and whether this plugin validated it.
+- `internals`: every Vibe internal the plugin patches or calls. `FAIL` lists the missing ones.
+- `sign-in`: the answer of Vibe's own `_auth/status`, asked from a Vibe process started the way Hermes starts it. `FAIL` means Vibe has no usable sign-in (run `vibe --setup`) or did not answer within 30 seconds. `SKIP` means the version or the internals check failed, so Vibe was not started.
+
+The doctor reads no credential file and no keychain itself, and prints no secret: only fixed words, version strings, paths, symbol names and Vibe's sign-in kind.
 
 ## Security, privacy and compatibility
 

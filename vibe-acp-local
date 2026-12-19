@@ -1,11 +1,24 @@
 #!/bin/sh
 set -eu
 tool_root=${UV_TOOL_DIR:-}
+tool_source=UV_TOOL_DIR
 if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
     tool_root=$(uv tool dir 2>/dev/null) || tool_root=
+    tool_source='uv tool dir'
 fi
-tool_root=${tool_root:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}
+if [ -z "$tool_root" ]; then
+    tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
+    tool_source=default
+fi
 vibe_python="$tool_root/mistral-vibe/bin/python"
+if [ "${1:-}" = "--doctor" ]; then
+    printf 'check uv-tool-dir: %s (%s)\n' "$tool_root" "$tool_source"
+    if [ ! -x "$vibe_python" ]; then
+        printf 'FAIL vibe-python: not found at %s\n' "$vibe_python"
+        exit 1
+    fi
+    exec "$vibe_python" -I "$(dirname "$0")/doctor.py"
+fi
 if [ ! -x "$vibe_python" ]; then
     printf '%s\n' 'Install Vibe with: uv tool install mistral-vibe==2.24.5' >&2
     exit 1
