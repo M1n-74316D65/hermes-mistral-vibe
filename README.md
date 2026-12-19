@@ -63,4 +63,23 @@ Verify empirically after a billing-period reset: note the Vibe Code budget perce
 
 ## Development
 
-This provider builds on Hermes's shared `ACPClient`. Run `PYTHONPATH=/path/to/hermes-agent python3 -m unittest discover -p 'test_*.py'` and `hermes plugins validate "$PWD" --install-deps`. Compatibility with Vibe is pinned because the subprocess shim uses its Python runtime internals.
+This provider builds on Hermes's shared `ACPClient`. The tests need a checkout of Hermes Agent v1.0.7 with its own venv (`uv sync --frozen --no-dev --python 3.14` in that checkout; Hermes' lock covers Python 3.14 only) and a Python 3.12 venv holding Mistral Vibe 2.24.5 from the hashed `ci/requirements-vibe.txt` (`python -m pip install --require-hashes -r ci/requirements-vibe.txt`), plus `ruff==0.17.1`. Run them from the plugin's folder with a fresh temporary `HERMES_HOME` and `VIBE_HOME`, so that no test touches your own Hermes or Vibe files or the keychain:
+
+```sh
+HERMES=/path/to/hermes-agent
+VIBE_VENV=/path/to/vibe-venv
+T="$(mktemp -d)"
+export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+mkdir "$HERMES_HOME" "$VIBE_HOME"
+PYTHONPATH="$HERMES" "$VIBE_VENV/bin/python" -B -m unittest discover -s . -p 'test_*.py' -v
+PYTHONPATH="$HERMES" "$HERMES/.venv/bin/python" -B -m unittest discover -s . -p 'test_*.py' -v
+PYTHONPATH=".:$HERMES" "$VIBE_VENV/bin/python" -B -m unittest discover -s tests_vibe -p 'test_*.py' -v
+PYTHONPATH=".:$HERMES" "$HERMES/.venv/bin/python" -B -m unittest discover -s tests_hermes -p 'test_*.py' -v
+PYTHONPATH=".:$HERMES" "$VIBE_VENV/bin/python" -B -m unittest discover -s tests_contract -p 'test_*.py' -v
+"$VIBE_VENV/bin/ruff" check --isolated --no-cache --select E4,E7,E9,F --target-version py311 .
+/bin/sh -n vibe-acp-local
+```
+
+`tests_contract/` starts the real launcher on Vibe 2.24.5 against a local fake Mistral server on 127.0.0.1, with a test key: it needs no Mistral account and no network. Also run `hermes plugins validate "$PWD" --install-deps`. Compatibility with Vibe is pinned because the subprocess shim uses its Python runtime internals.
+
+The GitHub Actions workflow `.github/workflows/ci.yml` runs these commands on Ubuntu and macOS for every push and pull request, with the hashed Vibe 2.24.5 wheel and Hermes v1.0.7 at a pinned commit. It needs no secret and no Mistral account, and it runs with read-only repository permissions. A nightly job, allowed to fail, installs the newest Vibe from PyPI and runs `./vibe-acp-local --doctor` on it, to show early whether a new Vibe release still has what this plugin needs.

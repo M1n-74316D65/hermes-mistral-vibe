@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - name: Check out Hermes Agent v1.0.7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 364f6582025d4c9c85690e1030924699f175b02d
+          path: hermes-agent
+          persist-credentials: false
+      - name: Set up Python 3.12 and 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.12
+            3.14
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - name: Vibe venv (hashed Vibe 2.24.5)
+        working-directory: plugin
+        run: |
+          python3.12 -m venv .venv-vibe
+          .venv-vibe/bin/python -m pip install --require-hashes -r ci/requirements-vibe.txt
+      - name: Hermes venv (Hermes' own lock)
+        run: uv sync --frozen --no-dev --python 3.14 --directory hermes-agent
+      - name: Hermes target
+        working-directory: plugin
+        run: test "$(git -C "$GITHUB_WORKSPACE/hermes-agent" rev-parse HEAD)" = 364f6582025d4c9c85690e1030924699f175b02d
+      - name: Tests, Vibe venv
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s . -p 'test_*.py' -v
+      - name: Tests, Hermes venv
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest discover -s . -p 'test_*.py' -v
+      - name: Tests on the Vibe wheel
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s tests_vibe -p 'test_*.py' -v
+      - name: Tests in Hermes
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest discover -s tests_hermes -p 'test_*.py' -v
+      - name: Contract tests (real Vibe 2.24.5, local fake Mistral server)
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s tests_contract -p 'test_*.py' -v
+      - name: Lint
+        working-directory: plugin
+        run: |
+          .venv-vibe/bin/python -m pip install ruff==0.17.1
+          .venv-vibe/bin/ruff check --isolated --no-cache --select E4,E7,E9,F --target-version py311 .
+      - name: Launcher syntax
+        working-directory: plugin
+        run: /bin/sh -n vibe-acp-local
+
+  nightly-latest-vibe:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Newest Vibe, unpinned (this job only reports)
+        working-directory: plugin
+        run: |
+          python3.12 -m venv .venv-latest
+          .venv-latest/bin/python -m pip install mistral-vibe
+      - name: Doctor on the newest Vibe
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          mkdir "$T/tools" "$T/vibe-home"
+          ln -s "$PWD/.venv-latest" "$T/tools/mistral-vibe"
+          UV_TOOL_DIR="$T/tools" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1 ./vibe-acp-local --doctor
