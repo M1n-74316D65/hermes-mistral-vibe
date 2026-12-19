@@ -3,6 +3,10 @@
 Standard library only; run by Vibe's own Python (`-I`). It prints one line per check and nothing else: no
 environment value, no file content, no key, no stderr of Vibe, no traceback, and nothing Vibe's modules print
 while they are imported.
+
+`vibe-acp-local --sign-in` runs the same checks, then Vibe's delegated browser sign-in: it prints the sign-in URL and
+its expiry (INFO lines, only when the URL is printable ASCII without spaces), waits for the sign-in, and ends with the
+report's sign-in line. Vibe stores the key itself; this process never receives it.
 """
 from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
@@ -12,6 +16,7 @@ from pathlib import Path
 import re
 import runpy
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -19,11 +24,26 @@ import time
 HERE = Path(__file__).resolve().parent
 SESSION_MODEL = HERE / "vibe_session_model.py"
 SIGN_IN_TIMEOUT = 30.0
+SIGN_IN_WAIT = 900.0
 END_GRACE = 2.0
 MAX_LINE = 1 << 20
 # Same initialize params as warm_session._INIT (the live tests compare the two).
 INIT = {"protocolVersion": 1, "clientCapabilities": {},
         "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"}}
+DELEGATED = "browser-auth-delegated"
+# initialize for --sign-in: INIT with the client capability that makes Vibe offer its delegated browser sign-in.
+INIT_SIGN_IN = {**INIT, "clientCapabilities": {"_meta": {DELEGATED: True}}}
+DENIED = "Browser sign-in was denied."
+EXPIRED = "Browser sign-in expired."
+MAX_ATTEMPT_ID = 200
+# A sign-in URL is printed only when it is printable ASCII without spaces; the expiry only in ISO 8601 characters.
+_SIGN_IN_URL = re.compile(r"https?://[!-~]{1,2048}")
+_EXPIRES_AT = re.compile(r"[0-9TZ:.+-]{1,40}")
+# A stop request while the sign-in waits (an SSH session that drops sends SIGHUP) unwinds so that the child is ended;
+# a stop signal the doctor inherited as ignored (nohup) stays ignored. While the child is ended, these and Ctrl-C are
+# held.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+HELD_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 _AUTH_STATE = re.compile(r"[a-z_]{1,40}")
 _session_model_cache = {}
 
@@ -170,6 +190,120 @@ def ask_auth_status(timeout=SIGN_IN_TIMEOUT):
         _end(child)
 
 
+def _delegated(answer):
+    """result._meta["browser-auth-delegated"] of a result answer when it is a dict, else None."""
+    if "error" in answer:
+        return None
+    result = answer.get("result")
+    meta = result.get("_meta") if isinstance(result, dict) else None
+    info = meta.get(DELEGATED) if isinstance(meta, dict) else None
+    return info if isinstance(info, dict) else None
+
+
+def read_start(answer):
+    """(attemptId, signInUrl, expiresAt) of an acceptable start answer, else None (criterion 7)."""
+    info = _delegated(answer)
+    if info is None:
+        return None
+    attempt, url, expires = info.get("attemptId"), info.get("signInUrl"), info.get("expiresAt")
+    if not (isinstance(attempt, str) and 0 < len(attempt) <= MAX_ATTEMPT_ID):
+        return None
+    if not (isinstance(url, str) and _SIGN_IN_URL.fullmatch(url)):
+        return None
+    if not (isinstance(expires, str) and _EXPIRES_AT.fullmatch(expires)):
+        return None
+    return attempt, url, expires
+
+
+def read_complete(answer):
+    """The final result for a complete answer, or None when the sign-in completed (criterion 8).
+
+    Vibe's error texts are compared, never printed.
+    """
+    if "error" in answer:
+        error = answer["error"]
+        message = error.get("message") if isinstance(error, dict) else None
+        if message == DENIED:
+            return ("FAIL", "sign-in", "denied")
+        if message == EXPIRED:
+            return ("FAIL", "sign-in", "expired")
+        return ("FAIL", "sign-in", "not completed")
+    info = _delegated(answer)
+    if info is not None and info.get("status") == "completed":
+        return None
+    return ("FAIL", "sign-in", "unreadable answer")
+
+
+def _stop(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def sign_in(report):
+    """Run Vibe's delegated browser sign-in on the launcher's Vibe process; return the final result.
+
+    The child is started like ask_auth_status() starts it (stock mode, this process's environment, stderr
+    discarded), so vibe_session_model.main() applies the allowlist and the child-only overrides. The two INFO lines
+    are written on `report` as soon as the start answer is accepted. The child is ended with _end() on every path,
+    with the stop signals held meanwhile.
+    """
+    child = None
+    try:
+        child = subprocess.Popen([sys.executable, "-I", str(SESSION_MODEL)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        fd = child.stdout.fileno()
+        try:
+            messages = _messages(fd, time.monotonic() + SIGN_IN_TIMEOUT)
+            _send(child, 1, "initialize", INIT_SIGN_IN)
+            _answer(messages, 1)
+            _send(child, 2, "authenticate", {"methodId": DELEGATED, "_meta": {"action": "start"}})
+            start = read_start(_answer(messages, 2))
+            if start is None:
+                return ("FAIL", "sign-in", "unreadable answer")
+            attempt, url, expires = start
+            _write_all(report, f"INFO sign-in-url: {url}\nINFO sign-in-expires: {expires}\n".encode("ascii"))
+            messages = _messages(fd, time.monotonic() + SIGN_IN_WAIT)
+            _send(child, 3, "authenticate",
+                  {"methodId": DELEGATED, "_meta": {"action": "complete", "attemptId": attempt}})
+            final = read_complete(_answer(messages, 3))
+        except TimeoutError:
+            return ("FAIL", "sign-in", "no answer")
+        if final is not None:
+            return final
+
+        def ask():
+            status = _messages(fd, time.monotonic() + SIGN_IN_TIMEOUT)
+            _send(child, 4, "_auth/status", {})
+            return _answer(status, 4).get("result")
+
+        return check_sign_in(ask)
+    except Exception as exc:
+        return _internal_error("sign-in", exc)
+    finally:
+        if child is not None:
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, HELD_SIGNALS)
+            try:
+                _end(child)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
+def sign_in_mode(report, results):
+    """--sign-in once the checks passed: the check lines at once, the sign-in, its final line; 0 only when OK."""
+    text, _ = format_report(results)
+    _write_all(report, (text + "\n").encode("utf-8", "backslashreplace"))
+    previous = {signum: signal.signal(signum, _stop) for signum in STOP_SIGNALS
+                if signal.getsignal(signum) == signal.SIG_DFL}
+    try:
+        final = sign_in(report)
+    finally:
+        for signum, handler in previous.items():
+            if handler is not None:
+                signal.signal(signum, handler)
+    text, _ = format_report([final])
+    _write_all(report, (text + "\n").encode("utf-8", "backslashreplace"))
+    return 0 if final[0] == "OK" else 1
+
+
 def _write_all(fd, data):
     while data:
         data = data[os.write(fd, data):]
@@ -191,6 +325,8 @@ def main():
             check_internals(lambda: _session_model()["probe_symbols"]()),
         ]
         if results[1][0] == "OK" and results[2][0] == "OK":
+            if sys.argv[1:] == ["--sign-in"]:
+                return sign_in_mode(report, results)
             results.append(check_sign_in(ask_auth_status))
         else:
             results.append(("SKIP", "sign-in", "Vibe is not usable"))
@@ -205,5 +341,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        # Ctrl-C: the child was already ended by ask_auth_status(); exit quietly, no traceback.
+        # Ctrl-C: the child was already ended by ask_auth_status() or sign_in(); exit quietly, no traceback.
         sys.exit(130)

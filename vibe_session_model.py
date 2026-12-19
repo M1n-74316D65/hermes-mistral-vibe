@@ -38,6 +38,15 @@ REQUIRED_SYMBOLS = (
     "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
+# The only inherited variables the Vibe process keeps: main() drops every other one before Vibe starts, so other
+# providers' keys, Hermes' own variables and VIBE_* overrides never reach Vibe; proxy and certificate settings do.
+ENV_ALLOWLIST = frozenset({
+    "HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "VIBE_HOME", "VIBE_TEST_DISABLE_KEYRING", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
+})
+ENV_ALLOWED_PREFIXES = ("LC_",)
 _NOT_IMPORTED = object()
 
 
@@ -128,6 +137,12 @@ def main():
     # Vibe's agent loop runs, but its tools and connectors stay off and its agent profile
     # stays `ask`: the stock default agent (accept-edits) would edit files in Hermes'
     # workspace without asking.
+    # Allowlist first (exact names, or a prefix at the start of the name), values unchanged; the removals and
+    # settings below run after it and win.
+    kept = {name: value for name, value in os.environ.items()
+            if name in ENV_ALLOWLIST or name.startswith(ENV_ALLOWED_PREFIXES)}
+    os.environ.clear()
+    os.environ.update(kept)
     os.environ.pop("MISTRAL_API_KEY", None)
     os.environ.pop("DEBUG_MODE", None)
     os.environ["VIBE_ENABLE_TELEMETRY"] = "false"

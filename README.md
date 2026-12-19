@@ -36,9 +36,26 @@ OK   sign-in: authenticated (vibe_home_env_file)
 
 The doctor reads no credential file and no keychain itself, and prints no secret: only fixed words, version strings, paths, symbol names and Vibe's sign-in kind.
 
+## Machine without a screen
+
+To sign Vibe in on a Mac without a screen, run `./vibe-acp-local --sign-in` from the plugin's folder as the user Hermes runs as, for example over SSH. It runs the checks of `--doctor`, then prints a sign-in URL and its expiry:
+
+```text
+check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
+OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
+OK   vibe-version: 2.24.5 (validated)
+OK   internals: 24 of 24 present
+INFO sign-in-url: https://…
+INFO sign-in-expires: 2026-12-19T14:25:47Z
+```
+
+Open that URL in a browser on any device, signed in to Mistral. The command waits up to 15 minutes for the sign-in and ends with the doctor's `sign-in` line, for example `OK   sign-in: authenticated (vibe_home_env_file)`; it exits 0 only when that line says `OK`. A URL that is not printable ASCII without spaces is not shown (`FAIL sign-in: unreadable answer`). Anyone who sees the URL before you use it could complete the sign-in into their own account.
+
+Vibe stores the key itself: in the macOS keychain, or in `$VIBE_HOME/.env` with mode 0600 when the keychain cannot be written. Keychain access from an SSH session or a LaunchDaemon is not verified: run `./vibe-acp-local --doctor` in the same context as Hermes to see which store Vibe reads (`os_keyring` or `vibe_home_env_file`).
+
 ## Security, privacy and compatibility
 
-- Each request is sent over stdio to an installed Vibe subprocess. Vibe itself reads its own configuration and sign-in, and its backend makes the inference calls to Mistral. This plugin does not open Vibe's credential files or the system keychain directly; nothing is copied into Hermes's credential pool. The process does not inherit a Hermes `MISTRAL_API_KEY`. A separately configured Vibe account or API key is controlled by Vibe.
+- Each request is sent over stdio to an installed Vibe subprocess. Vibe itself reads its own configuration and sign-in, and its backend makes the inference calls to Mistral. This plugin does not open Vibe's credential files or the system keychain directly; nothing is copied into Hermes's credential pool. Before Vibe starts, the launcher keeps only an allowlist of environment variables, `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `TZ`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `VIBE_HOME`, `VIBE_TEST_DISABLE_KEYRING`, `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE` and every name that starts with `LC_`, so other providers' keys, Hermes' own variables (a Hermes `MISTRAL_API_KEY` included) and any `VIBE_*` override in Hermes' environment do not reach Vibe (configure Vibe in its own `config.toml` or `$VIBE_HOME/.env`, which still apply); proxy and certificate settings do. A separately configured Vibe account or API key is controlled by Vibe.
 - A version-checked Python shim changes behavior only inside the launched Vibe process. It uses Vibe's session override layer for model selection, disables Vibe prompt execution on this transport, and disables Vibe tools, connectors and optional telemetry in the child. Neither installed Vibe code nor its saved config is edited. If the required version is missing, the plugin fails closed.
 - Warm workers are reused only in the local launch profile and separated by model and workspace. Hosted, foreign-profile, and unbound multiplex requests fail closed rather than using the launch user's account. The pool is bounded; idle workers expire after one hour. Each turn gets a fresh ACP session on a warm process, so no conversation state carries between turns and the prompt prefix stays byte-identical for server-side caching. Hermes sends a SHA-256 hash of its conversation scope, which Vibe uses as its `x-affinity` header, so the affinity stays the same for a whole conversation; without a conversation scope Vibe keeps its own session id. Calls that follow a tool result are labelled `secondary_call`, as Vibe does itself. No silent fallback to HTTP or the stock Vibe coding loop. Text and function calls are supported; image inputs are not.
 - **Billing is not guaranteed.** Vibe handles authentication and inference. Hermes token counts do not establish the credit bucket charged; confirm usage with Mistral before relying on a subscription allowance.

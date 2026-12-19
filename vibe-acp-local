@@ -11,11 +11,14 @@ if [ -z "$tool_root" ]; then
     tool_source=default
 fi
 vibe_python="$tool_root/mistral-vibe/bin/python"
-if [ "${1:-}" = "--doctor" ]; then
+if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
     printf 'check uv-tool-dir: %s (%s)\n' "$tool_root" "$tool_source"
     if [ ! -x "$vibe_python" ]; then
         printf 'FAIL vibe-python: not found at %s\n' "$vibe_python"
         exit 1
+    fi
+    if [ "$1" = "--sign-in" ]; then
+        exec "$vibe_python" -I "$(dirname "$0")/doctor.py" --sign-in
     fi
     exec "$vibe_python" -I "$(dirname "$0")/doctor.py"
 fi

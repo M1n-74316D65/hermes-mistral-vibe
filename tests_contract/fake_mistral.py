@@ -3,6 +3,7 @@
 Standard library only. It listens on 127.0.0.1 with a port the system picks, answers per scenario, and records
 every request (method, path, lower-cased headers, JSON body).
 """
+import datetime
 import json
 import socket
 import threading
@@ -23,6 +24,10 @@ RATE_LIMIT_BODY = {"object": "error", "message": "Requests rate limit exceeded",
 NOT_FOUND_BODY = {"detail": "Not Found"}
 DROP_BODY_START = b'{"id": "fake-1", "object": "chat.'
 DROP_CONTENT_LENGTH = 500
+SIGN_IN_PATH = "/vibe/sign-in"
+SIGN_IN_STATUS_PATH = "/vibe/sign-in/p1/status"
+SIGN_IN_EXCHANGE_PATH = "/vibe/sign-in/p1/exchange"
+SIGN_IN_OUTCOMES = ("completed", "denied", "expired")
 
 
 def tool_call(index=None):
@@ -70,13 +75,18 @@ def sse(event):
 class FakeMistral:
     """A running fake server; call stop() when done (tests register it with addCleanup)."""
 
-    def __init__(self, scenario, error_status=None, error_body=None, error_times=None):
+    def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None):
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
+        if sign_in not in (None, *SIGN_IN_OUTCOMES):
+            raise ValueError(f"unknown sign_in: {sign_in!r}")
         self.scenario = scenario
         self.error_status = error_status
         self.error_body = error_body
         self.error_times = error_times
+        self.sign_in = sign_in
+        self.sign_in_key = sign_in_key
+        self.sign_in_polls = 0
         self.requests = []
         self.completions = 0
         self.stopping = threading.Event()
@@ -120,6 +130,18 @@ class FakeMistral:
         return [entry for entry in self.snapshot()
                 if entry["method"] == "POST" and entry["path"] == COMPLETIONS_PATH]
 
+    def sign_in_start(self):
+        """The body of POST /vibe/sign-in: attempt p1, its URLs on this fake, an expiry 10 minutes from now."""
+        expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)
+        return {"process_id": "p1", "sign_in_url": f"{self.base_url}/vibe/sign-in/p1?challenge=abc",
+                "poll_url": f"{self.base_url}{SIGN_IN_STATUS_PATH}",
+                "expires_at": expires.isoformat().replace("+00:00", "Z")}
+
+    def next_sign_in_poll(self):
+        with self.lock:
+            self.sign_in_polls += 1
+            return self.sign_in_polls
+
 
 def make_handler(fake):
     class Handler(BaseHTTPRequestHandler):
@@ -131,11 +153,20 @@ def make_handler(fake):
 
         def do_GET(self):
             fake.record("GET", self.path, self.headers, b"")
+            if fake.sign_in is not None and self.path == SIGN_IN_STATUS_PATH:
+                self.send_sign_in_status()
+                return
             self.send_json(404, NOT_FOUND_BODY)
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("content-length") or 0))
             request = fake.record("POST", self.path, self.headers, body)
+            if fake.sign_in is not None and self.path == SIGN_IN_PATH:
+                self.send_json(200, fake.sign_in_start())
+                return
+            if fake.sign_in is not None and self.path == SIGN_IN_EXCHANGE_PATH:
+                self.send_json(200, {"api_key": fake.sign_in_key})
+                return
             if self.path != COMPLETIONS_PATH:
                 self.send_json(404, NOT_FOUND_BODY)
                 return
@@ -171,6 +202,17 @@ def make_handler(fake):
                 self.wfile.flush()
             except OSError:
                 pass
+
+        def send_sign_in_status(self):
+            """Pending at the first poll, then the outcome of fake.sign_in."""
+            if fake.next_sign_in_poll() == 1:
+                self.send_json(200, {"status": "pending"})
+            elif fake.sign_in == "completed":
+                self.send_json(200, {"status": "completed", "exchange_token": "xtok"})
+            elif fake.sign_in == "denied":
+                self.send_json(200, {"status": "denied", "message": "nope"})
+            else:
+                self.send_json(410, {"detail": "gone"})
 
         def start_stream(self):
             self.close_connection = True
