@@ -143,7 +143,8 @@ def client_class(base, stream_context, live, warm=None):
                     payload["temperature"] = options["temperature"]
                 if (limit := options.get("max_tokens") or options.get("max_completion_tokens")) is not None:
                     payload["maxTokens"] = limit
-                payload["timeouts"] = dict(timeouts, total=max(1.0, deadline - monotonic() - 2.0))
+                # Vibe refuses a total above one day and would fall back to its 120 s default.
+                payload["timeouts"] = dict(timeouts, total=min(86400.0, max(1.0, deadline - monotonic() - 2.0)))
                 result = request(METHOD, payload, text_parts=live.StreamText(sink) if sink is not None else None)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")

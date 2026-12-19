@@ -9,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIND = ("127.0.0.1", 0)
-SCENARIOS = ("text", "stream", "tool_call", "429_once", "429_always", "drop", "slow")
+SCENARIOS = ("text", "stream", "tool_call", "429_once", "429_always", "drop", "slow", "http_error")
 COMPLETIONS_PATH = "/v1/chat/completions"
 MANAGED_CONFIG_PATH = "/api/v1/code/managed-config"
 DEFAULT_MODEL = "mistral-vibe-cli-latest"
@@ -70,10 +70,13 @@ def sse(event):
 class FakeMistral:
     """A running fake server; call stop() when done (tests register it with addCleanup)."""
 
-    def __init__(self, scenario):
+    def __init__(self, scenario, error_status=None, error_body=None, error_times=None):
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
         self.scenario = scenario
+        self.error_status = error_status
+        self.error_body = error_body
+        self.error_times = error_times
         self.requests = []
         self.completions = 0
         self.stopping = threading.Event()
@@ -137,6 +140,9 @@ def make_handler(fake):
                 self.send_json(404, NOT_FOUND_BODY)
                 return
             number = fake.next_completion()
+            if fake.scenario == "http_error" and (fake.error_times is None or number <= fake.error_times):
+                self.send_json(fake.error_status, fake.error_body)
+                return
             request = request if isinstance(request, dict) else {}
             stream = request.get("stream") is True
             model = request.get("model") or DEFAULT_MODEL

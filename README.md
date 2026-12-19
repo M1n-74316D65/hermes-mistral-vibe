@@ -61,6 +61,19 @@ Verify empirically after a billing-period reset: note the Vibe Code budget perce
 - Hermes reads both variables in the Hermes process environment and sends them, with the remaining request time, to Vibe in each request. Hermes itself waits 5 seconds longer than each window so that Vibe reports its own timeout first.
 - A non-streamed call has no stall window: it is bounded by Hermes' own request timeout (minus 2 seconds on the Vibe side).
 
+## Errors
+
+Hermes now receives the HTTP status of a Mistral failure. Vibe answers it with the status and the provider's message, type and code (each cut to 200 characters), and the plugin raises an exception that carries `status_code` and `body`, so Hermes' own error classifier picks the recovery. Verdicts of Hermes v1.0.7:
+
+- 401 or 403 (key refused or access forbidden): `auth`.
+- 402 (payment required, for example an exhausted budget): `billing`.
+- 429 (rate limit): `rate_limit`. Vibe has already retried the request before it gives up.
+- 5xx: `server_error` for 500, 502 and 504, `overloaded` for 503. Vibe has already retried them too.
+- Network failure (connection dropped or refused, no HTTP status): `timeout`.
+- Timeout (Vibe's first-token, idle or total window expired): `timeout`.
+
+Errors that are not Mistral HTTP or network failures keep the previous generic error. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
+
 ## Development
 
 This provider builds on Hermes's shared `ACPClient`. The tests need a checkout of Hermes Agent v1.0.7 with its own venv (`uv sync --frozen --no-dev --python 3.14` in that checkout; Hermes' lock covers Python 3.14 only) and a Python 3.12 venv holding Mistral Vibe 2.24.5 from the hashed `ci/requirements-vibe.txt` (`python -m pip install --require-hashes -r ci/requirements-vibe.txt`), plus `ruff==0.17.1`. Run them from the plugin's folder with a fresh temporary `HERMES_HOME` and `VIBE_HOME`, so that no test touches your own Hermes or Vibe files or the keychain:

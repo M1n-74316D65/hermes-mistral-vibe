@@ -100,6 +100,48 @@ def resolve_timeouts(params):
     return tuple(resolved)
 
 
+def _cut(value):
+    """A str cut to its first 200 characters, else None."""
+    return value[:200] if isinstance(value, str) else None
+
+
+def backend_failure(exc, backend_error, sdk_error):
+    """{status, message, type, code} of a Mistral HTTP or network failure, else None.
+
+    Reads only the status, Vibe's parsed provider message and the body text of the exception: never its headers,
+    the request or the key. Any body that does not parse to a JSON object counts as {}.
+    """
+    if backend_error is not None and isinstance(exc, backend_error):
+        status = getattr(exc, "status", None)
+        message = getattr(exc, "parsed_error", None)
+        text = getattr(exc, "body_text", None)
+    elif sdk_error is not None and isinstance(exc, sdk_error):
+        status = getattr(exc, "status_code", None)
+        message = None
+        text = getattr(exc, "body", None)
+    else:
+        return None
+    if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
+        status = None
+    body = {}
+    if isinstance(text, str) and text:
+        try:
+            body = json.loads(text)
+        except (ValueError, RecursionError):
+            body = {}
+    if not isinstance(body, dict):
+        body = {}
+    nested = body.get("error") if isinstance(body.get("error"), dict) else {}
+    if not isinstance(message, str):
+        message = next((item for item in (body.get("message"), nested.get("message"), body.get("detail"))
+                        if isinstance(item, str)), None)
+    kind = next((item for item in (body.get("type"), nested.get("type")) if isinstance(item, str)), None)
+    code = next((item for item in (body.get("code"), nested.get("code"))
+                 if isinstance(item, (str, int)) and not isinstance(item, bool)), None)
+    return {"status": status, "message": _cut(message), "type": _cut(kind),
+            "code": None if code is None else _cut(str(code))}
+
+
 def install(agent_class):
     from acp import RequestError
     from acp.schema import AgentMessageChunk, AgentThoughtChunk, TextContentBlock
@@ -108,6 +150,14 @@ def install(agent_class):
     from vibe.core.config import DEFAULT_MISTRAL_API_ENV_KEY
     from vibe.core.tools.mcp.registry import MCPRegistry
     from vibe.core.types import AvailableTool, LLMMessage
+    try:
+        from vibe.core.llm.exceptions import BackendError
+    except ImportError:
+        BackendError = None
+    try:
+        from mistralai.client.errors import MistralError
+    except ImportError:
+        MistralError = None
 
     loops = WeakValueDictionary()
     original_open = LegacySessionRuntimeController._open_runtime
@@ -158,19 +208,19 @@ def install(agent_class):
                        max_tokens=params.get("maxTokens"), extra_headers=loop._get_extra_headers(provider),
                        metadata=metadata)
         first_token, idle, total = resolve_timeouts(params)
-        bound = total
+        bound, which = total, "total"
         started = perf_counter()
         try:
             if params.get("stream"):
                 result = None
                 message_id = str(uuid4())
-                bound = first_token
+                bound, which = first_token, "firstToken"
                 async with aclosing(loop.backend.complete_streaming(**request)) as chunks:
                     async with _timeout(first_token) as watchdog:
                         async for part in chunks:
                             message = part.message
                             if message.content or message.reasoning_content or message.tool_calls:
-                                bound = idle
+                                bound, which = idle, "idle"
                                 watchdog.reschedule(asyncio.get_running_loop().time() + idle)
                             if text := message.content:
                                 await self.client.session_update(session_id=session.id, update=AgentMessageChunk(
@@ -191,7 +241,16 @@ def install(agent_class):
                 async with _timeout(total):
                     result = await loop.backend.complete(**request)
         except TimeoutError as exc:
-            raise InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds") from exc
+            error = InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds")
+            error.data = {"timeout": which, "seconds": bound}
+            raise error from exc
+        except Exception as exc:
+            # A Mistral HTTP or network failure keeps today's -32603 answer and details, plus its status;
+            # any other exception is re-raised unchanged.
+            failure = backend_failure(exc, BackendError, MistralError)
+            if failure is None:
+                raise
+            raise RequestError.internal_error({"details": str(exc), "backend": failure}) from exc
         if result is None or result.usage is None:
             raise InvalidRequestError("Vibe backend returned no accounted completion")
         loop._update_stats(usage=result.usage, time_seconds=perf_counter() - started)

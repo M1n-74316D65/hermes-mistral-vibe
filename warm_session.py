@@ -21,6 +21,22 @@ def log_ready(kind, started):
     log.info('Vibe ACP worker %s; ready in %.3fs (host pid=%d)', kind, monotonic() - started, os.getpid())
 
 
+class VibeBackendError(RuntimeError):
+    """A Mistral HTTP failure that Vibe reported with its status: Hermes classifies it by status_code and body."""
+
+    def __init__(self, message, status_code, body):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+class VibeConnectionError(ConnectionError):
+    """A Mistral network failure that Vibe reported without an HTTP status."""
+
+
+_TIMEOUT_NAMES = ('total', 'firstToken', 'idle')
+
+
 class Worker:
     def __init__(self, owner):
         self.owner = owner
@@ -76,6 +92,27 @@ class Worker:
                 raise self._failed() from exc
             payload = payload[sent:]
 
+    def _error(self, method, err):
+        """The exception for an error answer: classified only when Vibe sent backend or timeout data."""
+        data = err.get('data') if isinstance(err, dict) else None
+        backend = data.get('backend') if isinstance(data, dict) else None
+        if isinstance(backend, dict):
+            prefix = f'{self.owner.label} {method} failed: '
+            status = backend.get('status')
+            message = backend.get('message')
+            message = message[:200] if isinstance(message, str) and message else None
+            if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
+                # Only these three short text fields reach Hermes, never Vibe's details.
+                body = {key: backend[key][:200] for key in ('message', 'type', 'code')
+                        if isinstance(backend.get(key), str)}
+                text = f'{prefix}HTTP {status}' + (f': {message}' if message else '')
+                return VibeBackendError(text, status, {'error': body})
+            if status is None:
+                return VibeConnectionError(prefix + (message or 'network failure'))
+        if isinstance(data, dict) and data.get('timeout') in _TIMEOUT_NAMES:
+            return TimeoutError(self.owner._request_error(method, err))
+        return RuntimeError(self.owner._request_error(method, err))
+
     def request(self, method, params, *, deadline, text_parts=None, stall_seconds=None, first_stall_seconds=None):
         request_id = next(self.ids)
         window = stall_seconds if first_stall_seconds is None else first_stall_seconds
@@ -120,7 +157,7 @@ class Worker:
                 continue
             if msg.get('id') == request_id:
                 if 'error' in msg:
-                    raise RuntimeError(self.owner._request_error(method, msg['error']))
+                    raise self._error(method, msg['error'])
                 return msg.get('result')
         if progress_deadline < deadline:
             raise TimeoutError(f'Vibe ACP sent no completion progress for {window:g}s')
