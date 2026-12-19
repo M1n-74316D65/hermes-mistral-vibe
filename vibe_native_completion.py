@@ -3,6 +3,7 @@ import asyncio
 from contextlib import aclosing
 import json
 import math
+import re
 from time import perf_counter
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -11,6 +12,7 @@ METHOD = "hermes/v1/complete"
 
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
+_AFFINITY = re.compile(r"[0-9a-f]{64}")
 
 
 def file_result_for_model(raw):
@@ -98,6 +100,24 @@ def resolve_timeouts(params):
         else:
             resolved.append(default)
     return tuple(resolved)
+
+
+def resolve_affinity(params):
+    """params["affinity"] when it is exactly 64 lowercase hex characters, else None (never an error).
+
+    The strict shape keeps any other text (a newline, a non-ASCII character) out of the x-affinity header.
+    """
+    value = params.get("affinity")
+    if isinstance(value, str) and _AFFINITY.fullmatch(value):
+        return value
+    return None
+
+
+def call_type_for(rows):
+    """secondary_call when the last message is a tool result, as Vibe's own loop labels it; else main_call."""
+    if isinstance(rows, list) and rows and isinstance(rows[-1], dict) and rows[-1].get("role") == "tool":
+        return "secondary_call"
+    return "main_call"
 
 
 def _cut(value):
@@ -201,11 +221,15 @@ def install(agent_class):
             raise InvalidRequestError(str(exc)) from exc
         # Use the authenticated runtime's backend and ordinary request builders.
         # Do not append to its conversation or dispatch through its agent loop.
-        metadata = loop._build_backend_metadata("main_call").model_dump(exclude_none=True)
+        metadata = loop._build_backend_metadata(call_type_for(params["messages"])).model_dump(exclude_none=True)
         metadata["message_id"] = str(uuid4())
+        # A copy: Vibe's own header dict is never changed; a valid Hermes affinity replaces its session id.
+        headers = dict(loop._get_extra_headers(provider))
+        if (affinity := resolve_affinity(params)) is not None:
+            headers["x-affinity"] = affinity
         request = dict(model=model, messages=messages, tools=tools or None, tool_choice=choice,
                        temperature=params.get("temperature", model.temperature),
-                       max_tokens=params.get("maxTokens"), extra_headers=loop._get_extra_headers(provider),
+                       max_tokens=params.get("maxTokens"), extra_headers=headers,
                        metadata=metadata)
         first_token, idle, total = resolve_timeouts(params)
         bound, which = total, "total"

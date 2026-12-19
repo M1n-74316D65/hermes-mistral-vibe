@@ -1,4 +1,5 @@
 """Hermes-side client for structured inference through the local Vibe ACP extension."""
+import hashlib
 import logging
 import math
 import os
@@ -68,6 +69,26 @@ def read_timeouts(environ):
     return timeouts
 
 
+def affinity_key():
+    """A SHA-256 of Hermes' conversation scope for Vibe's x-affinity header, else None.
+
+    Only the hash leaves the machine, never the raw Hermes id. Read in the caller's thread, where Hermes'
+    ContextVars hold the conversation.
+    """
+    try:
+        from agent.portal_tags import get_affinity_scope, get_conversation_context
+    except ImportError:
+        return None
+    scope = get_affinity_scope() or get_conversation_context()
+    if not isinstance(scope, str) or not scope:
+        return None
+    try:
+        data = ("hermes-mistral-acp:" + scope).encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
 def response_from_wire(result, *, stream):
     if not isinstance(result, dict) or not isinstance(result.get("message"), dict):
         raise RuntimeError("Vibe returned an invalid structured completion")
@@ -134,6 +155,7 @@ def client_class(base, stream_context, live, warm=None):
             seconds = max((t for t in candidates if isinstance(t, (int, float)) and t > 0), default=120.0)
             deadline = monotonic() + seconds
             timeouts = read_timeouts(os.environ)
+            affinity = affinity_key()
 
             def invoke(session, request, sink):
                 self._select_requested_model(session, request, requested)
@@ -145,6 +167,8 @@ def client_class(base, stream_context, live, warm=None):
                     payload["maxTokens"] = limit
                 # Vibe refuses a total above one day and would fall back to its 120 s default.
                 payload["timeouts"] = dict(timeouts, total=min(86400.0, max(1.0, deadline - monotonic() - 2.0)))
+                if affinity is not None:
+                    payload["affinity"] = affinity
                 result = request(METHOD, payload, text_parts=live.StreamText(sink) if sink is not None else None)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")
