@@ -66,7 +66,7 @@ class PoolTest(unittest.TestCase):
             # Same process (no respawn), but a clean session so no conversation
             # state carries over and the prompt prefix stays cacheable.
             self.assertEqual([m for m, _ in warm.requests],
-                             ['initialize', 'session/new', 'initialize', 'session/new'])
+                             ['initialize', 'session/new', 'session/close', 'initialize', 'session/new'])
 
     def test_idle_expiration_closes_only_the_current_idle_worker(self):
         self.assertEqual(self.pool.idle_seconds, 3600)

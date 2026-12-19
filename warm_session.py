@@ -14,6 +14,8 @@ from time import monotonic
 _INIT = {"protocolVersion": 1, "clientCapabilities": {},
          "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"}}
 _EOF = object()
+CLOSE_SECONDS = 5.0
+MAX_LEASES = 500
 log = logging.getLogger('agent.vibe_acp')
 
 
@@ -165,12 +167,13 @@ class Worker:
 
 
 class Pool:
-    def __init__(self, *, limit=4, idle_seconds=3600):
+    def __init__(self, *, limit=4, idle_seconds=3600, max_leases=MAX_LEASES):
         self.idle = OrderedDict()
         self.lock = Lock()
         self.active = BoundedSemaphore(limit)
         self.limit = limit
         self.idle_seconds = idle_seconds
+        self.max_leases = max_leases
 
     def _expire(self, key, worker, timer):
         with self.lock:
@@ -200,6 +203,7 @@ class Pool:
         if not self.active.acquire(timeout=max(0, deadline - monotonic())):
             raise TimeoutError('All Vibe ACP workers are busy')
         worker = None
+        session_id = None
         good = False
         started = monotonic()
         try:
@@ -213,6 +217,7 @@ class Pool:
             reused = worker is not None
             if worker is None:
                 worker = create()
+            worker.leases = getattr(worker, 'leases', 0) + 1
             if stream is not None:
                 stream.attach(worker.abort)
             # Fresh ACP session per lease: the process stays warm (no re-import, no
@@ -224,6 +229,7 @@ class Pool:
             }, deadline=deadline)
             if not (worker.session or {}).get('sessionId'):
                 raise RuntimeError('Vibe ACP did not return a session ID')
+            session_id = worker.session['sessionId']
             log_ready('reused' if reused else 'started', started)
             yield worker
             good = True
@@ -233,10 +239,23 @@ class Pool:
                     # Detach atomically before another request can borrow the child.
                     if stream is not None:
                         good = stream.detach() and good
-                    if good and worker.proc.poll() is None:
-                        self._stash(key, worker)
-                    else:
-                        worker.close()
+                    reusable = False
+                    try:
+                        if good and worker.proc.poll() is None:
+                            # Close the lease's own session so Vibe frees it; a worker whose close fails is ended.
+                            try:
+                                worker.request('session/close', {'sessionId': session_id},
+                                               deadline=monotonic() + CLOSE_SECONDS)
+                            except (RuntimeError, TimeoutError, OSError):
+                                good = False
+                            else:
+                                worker.session = None
+                                reusable = worker.proc.poll() is None and worker.leases < self.max_leases
+                    finally:
+                        if reusable:
+                            self._stash(key, worker)
+                        else:
+                            worker.close()
             finally:
                 self.active.release()
 
