@@ -7,14 +7,20 @@ A community model provider that uses the local Mistral Vibe CLI over Agent Clien
 Requires Hermes Agent **0.23.4 or newer**, `uv`, and **Mistral Vibe 2.24.5**, the only Vibe version validated with this plugin. The release was tested on macOS. Install that exact version and sign in to Vibe first:
 
 ```sh
-uv tool install mistral-vibe==2.24.5
-vibe --setup
 hermes plugins install Thorballer/hermes-mistral-acp --enable
+VIBE_TOOLS="$HOME/.local/share/hermes-mistral-acp/tools"
+python3.12 -m venv "$VIBE_TOOLS/mistral-vibe"
+"$VIBE_TOOLS/mistral-vibe/bin/python" -m pip install --require-hashes \
+  -r "$HOME/.hermes/plugins/mistral-acp/ci/requirements-vibe.txt"
 ```
+
+The block installs the plugin first: `ci/requirements-vibe.txt` is a file of the installed plugin's folder (`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 2.24.5 in a virtual environment of its own, which leaves any `mistral-vibe` uv tool alone. Set `MISTRAL_ACP_VIBE_TOOL_DIR` to that folder (the absolute path, the folder that contains `mistral-vibe/bin/python`) in the environment Hermes runs in: the launcher reads it before Vibe starts, and Vibe itself does not receive it. Sign in with `./vibe-acp-local --sign-in` from the plugin's folder, with `MISTRAL_ACP_VIBE_TOOL_DIR` set in that shell too (see `## Machine without a screen`), rather than `vibe --setup`. Both Vibe versions read `~/.vibe` unless `VIBE_HOME` is set in the environment Hermes runs in (`VIBE_HOME` reaches Vibe).
+
+On a machine with no other Vibe, `uv tool install mistral-vibe==2.24.5` then `vibe --setup` also work, but that command replaces any `mistral-vibe` uv tool already installed, and an update of that tool replaces 2.24.5.
 
 Vibe offers to update itself, and an update replaces 2.24.5: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`~/.vibe/config.toml`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present.
 
-Select **Mistral Vibe (ACP)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mistral-acp -m deepseek-v4-1-flash-1017`. Model choices are Mistral Large 4, GLM 5.3, GLM 5.3 Flash, and DeepSeek V4.1 Flash, subject to Vibe's session model configuration and your Mistral account. Use the Vibe CLI to configure models not offered by its default installation; the plugin will reject an unavailable model rather than silently switch. Aliases: `large`, `glm`, `glm-flash`, and `deepseek`.
+Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mistral-acp -m mistral-medium-3.5`. Vibe 2.24.5 offers Mistral Medium 3.5 (`mistral-medium-3.5`, its default) and Devstral Small (`devstral-small`) by default. A model Vibe does not offer is refused before any call to Mistral, with Hermes' `model_not_found` verdict, rather than silently switched. Aliases: `medium` and `devstral`.
 
 ## Diagnose
 
@@ -28,8 +34,8 @@ OK   internals: 24 of 24 present
 OK   sign-in: authenticated (vibe_home_env_file)
 ```
 
-- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`UV_TOOL_DIR`, `uv tool dir` or `default`).
-- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not installed as a uv tool in that folder.
+- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`MISTRAL_ACP_VIBE_TOOL_DIR`, `UV_TOOL_DIR`, `uv tool dir` or `default`).
+- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not installed in that folder, as a uv tool or as a `mistral-vibe` virtual environment.
 - `vibe-version`: the installed Vibe version, and whether this plugin validated it.
 - `internals`: every Vibe internal the plugin patches or calls. `FAIL` lists the missing ones.
 - `sign-in`: the answer of Vibe's own `_auth/status`, asked from a Vibe process started the way Hermes starts it. `FAIL` means Vibe has no usable sign-in (run `vibe --setup`) or did not answer within 30 seconds. `SKIP` means the version or the internals check failed, so Vibe was not started.
@@ -51,7 +57,7 @@ INFO sign-in-expires: 2026-12-19T14:25:47Z
 
 Open that URL in a browser on any device, signed in to Mistral. The command waits up to 15 minutes for the sign-in and ends with the doctor's `sign-in` line, for example `OK   sign-in: authenticated (vibe_home_env_file)`; it exits 0 only when that line says `OK`. A URL that is not printable ASCII without spaces is not shown (`FAIL sign-in: unreadable answer`). Anyone who sees the URL before you use it could complete the sign-in into their own account.
 
-Vibe stores the key itself: in the macOS keychain, or in `$VIBE_HOME/.env` with mode 0600 when the keychain cannot be written. Keychain access from an SSH session or a LaunchDaemon is not verified: run `./vibe-acp-local --doctor` in the same context as Hermes to see which store Vibe reads (`os_keyring` or `vibe_home_env_file`).
+Without `VIBE_TEST_DISABLE_KEYRING=1` in the environment Hermes runs in, Vibe 2.24.5 first tries the system keychain: on macOS it runs `security add-generic-password ... -A`, which makes the item readable by any application without a prompt, and on an account without a graphical session that call may fail or wait for a window nobody sees (not verified). With `VIBE_TEST_DISABLE_KEYRING=1` (it reaches Vibe), the key goes to `$VIBE_HOME/.env` with mode 0600. Keychain access from an SSH session or a LaunchDaemon is not verified: run `./vibe-acp-local --doctor` in the same context as Hermes to see which store Vibe reads (`os_keyring` or `vibe_home_env_file`).
 
 ## Security, privacy and compatibility
 
@@ -96,8 +102,9 @@ Hermes now receives the HTTP status of a Mistral failure. Vibe answers it with t
 - 5xx: `server_error` for 500, 502 and 504, `overloaded` for 503. Vibe has already retried them too.
 - Network failure (connection dropped or refused, no HTTP status): `timeout`.
 - Timeout (Vibe's first-token, idle or total window expired): `timeout`.
+- Model not offered by this Vibe (for example `mistral-large-4` on Vibe 2.24.5): `model_not_found`, before any call to Mistral; Hermes does not retry it.
 
-Errors that are not Mistral HTTP or network failures keep the previous generic error. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
+Other errors that are not Mistral HTTP or network failures keep the previous generic error. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
 
 ## Development
 

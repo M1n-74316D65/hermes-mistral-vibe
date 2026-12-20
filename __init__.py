@@ -2,11 +2,22 @@
 from contextvars import ContextVar
 import importlib.util
 from pathlib import Path
+import re
 import sys
 
 from agent.acp_client import ACPClient
 from providers import register_provider
 from providers.base import ProviderProfile
+
+_LISTED_MODEL = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
+
+# Context windows Hermes may use for the models Vibe 2.24.5 offers. Vibe 2.24.5 names its default model
+# `mistral-vibe-cli-latest` "Mistral Medium 3.5" (vibe/core/config/vibe_schema.py:116-127), and Mistral's model
+# card gives "Context window 256K" (read 2026-12-20): 256_000 is the smaller reading of "256K" and equals Hermes'
+# current fallback, so only the fallback warning changes. `devstral-small` is not declared: its alias belongs to
+# Devstral Small 2, retired 2026-03-31 per Mistral's table, and the model it serves now is unknown. `local` is
+# llama.cpp on 127.0.0.1:8080, not a Mistral model, and is not declared either.
+CONTEXT_LENGTHS = {'mistral-medium-3.5': 256_000}
 
 
 def _load_sibling(name):
@@ -53,7 +64,17 @@ class VibeTransport(ACPClient):
         offered = {item.get('value') for item in option.get('options', [])
                    if isinstance(item, dict) and not self.model_entry_disabled(item)}
         if requested not in offered:
-            raise RuntimeError(f'Vibe does not offer {requested!r} in this session. Check your Vibe model configuration.')
+            kept = []
+            for item in option.get('options', []):
+                if not isinstance(item, dict) or self.model_entry_disabled(item):
+                    continue
+                value = item.get('value')
+                if isinstance(value, str) and _LISTED_MODEL.fullmatch(value):
+                    kept.append(value)
+                    if len(kept) == 10:
+                        break
+            listed = ', '.join(kept) if kept else 'none'
+            raise RuntimeError(f'Unknown model {requested!r} for Mistral Vibe: this Vibe session offers {listed}.')
         if option.get('currentValue') != requested:
             selection = request('session/set_config_option', {
                 'sessionId': session['sessionId'], 'configId': option.get('id') or 'model', 'value': requested,
@@ -79,12 +100,17 @@ class MistralACPProfile(ProviderProfile):
             return _client(**kwargs)
         return VibeTransport(**kwargs)
 
+    def get_model_context_length(self, model):
+        if isinstance(model, str):
+            return CONTEXT_LENGTHS.get(model)
+        return None
+
 
 register_provider(MistralACPProfile(
     name='mistral-acp',
     aliases=('vibe-acp', 'mistral-vibe-acp', 'mistral-acp-native'),
     api_mode='chat_completions',
-    display_name='Mistral Vibe (ACP)',
+    display_name='Mistral Vibe (subscription)',
     description='Local Vibe ACP with structured Hermes-owned tools and live streaming',
     signup_url='https://console.mistral.ai/',
     env_vars=(),
@@ -96,8 +122,6 @@ register_provider(MistralACPProfile(
     supports_health_check=False,
     supports_vision=False,
     supports_streaming=True,
-    fallback_models=('mistral-large-4', 'zai-glm-5-3', 'zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017'),
-    model_aliases={'large': 'mistral-large-4', 'glm': 'zai-glm-5-3',
-                   'glm-flash': 'zai-glm-5-3-flash', 'deepseek': 'deepseek-v4-1-flash-1017',
-                   'ds': 'deepseek-v4-1-flash-1017'},
+    fallback_models=('mistral-medium-3.5', 'devstral-small'),
+    model_aliases={'medium': 'mistral-medium-3.5', 'devstral': 'devstral-small'},
 ))

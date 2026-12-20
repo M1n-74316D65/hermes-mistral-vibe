@@ -1,15 +1,31 @@
 #!/bin/sh
 set -eu
-tool_root=${UV_TOOL_DIR:-}
-tool_source=UV_TOOL_DIR
-if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
-    tool_root=$(uv tool dir 2>/dev/null) || tool_root=
-    tool_source='uv tool dir'
-fi
-if [ -z "$tool_root" ]; then
-    tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
-    tool_source=default
-fi
+tool_root=${MISTRAL_ACP_VIBE_TOOL_DIR:-}
+tool_source=MISTRAL_ACP_VIBE_TOOL_DIR
+case $tool_root in
+    "")
+        tool_root=${UV_TOOL_DIR:-}
+        tool_source=UV_TOOL_DIR
+        if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
+            tool_root=$(uv tool dir 2>/dev/null) || tool_root=
+            tool_source='uv tool dir'
+        fi
+        if [ -z "$tool_root" ]; then
+            tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
+            tool_source=default
+        fi
+        ;;
+    /*)
+        ;;
+    *)
+        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+            printf '%s\n' 'FAIL vibe-tool-dir: MISTRAL_ACP_VIBE_TOOL_DIR is not an absolute path'
+            exit 1
+        fi
+        printf '%s\n' 'MISTRAL_ACP_VIBE_TOOL_DIR is not an absolute path' >&2
+        exit 1
+        ;;
+esac
 vibe_python="$tool_root/mistral-vibe/bin/python"
 if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
     printf 'check uv-tool-dir: %s (%s)\n' "$tool_root" "$tool_source"
@@ -23,6 +39,10 @@ if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
     exec "$vibe_python" -I "$(dirname "$0")/doctor.py"
 fi
 if [ ! -x "$vibe_python" ]; then
+    if [ "$tool_source" = MISTRAL_ACP_VIBE_TOOL_DIR ]; then
+        printf 'Vibe not found at %s (MISTRAL_ACP_VIBE_TOOL_DIR)\n' "$vibe_python" >&2
+        exit 1
+    fi
     printf '%s\n' 'Install Vibe with: uv tool install mistral-vibe==2.24.5' >&2
     exit 1
 fi

@@ -34,9 +34,9 @@ EXPIRED = {"error": {"code": -32602, "message": "Browser sign-in expired.", "dat
 SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
 INFO = [f"INFO sign-in-url: {URL}", f"INFO sign-in-expires: {EXPIRES}"]
 FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status": STATUS_OK}
-# sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n") as
-# it is before this change: criterion 10 says nothing in it changes.
-DIAGNOSE_SHA256 = "2eaf5055edc81b411a7744f094fc4e28de16054209f10cec43979d36a2ba28ce"
+# sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n"):
+# r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines.
+DIAGNOSE_SHA256 = "36926d11345f1c9c2241a89f803212fc72f561763e54912daaf9778bd16a8102"
 FAKE_AGENT = r'''import atexit
 import json
 import logging
