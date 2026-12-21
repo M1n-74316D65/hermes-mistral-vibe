@@ -526,7 +526,7 @@ class PluginFieldsTest(unittest.TestCase):
 
 INSTALL_BLOCK = (
     "```sh\n"
-    "hermes plugins install Thorballer/hermes-mistral-acp --enable\n"
+    "hermes plugins install adrione/hermes-mistral-vibe --enable\n"
     "VIBE_TOOLS=\"$HOME/.local/share/hermes-mistral-acp/tools\"\n"
     "python3.12 -m venv \"$VIBE_TOOLS/mistral-vibe\"\n"
     "\"$VIBE_TOOLS/mistral-vibe/bin/python\" -m pip install --require-hashes \\\n"
@@ -614,7 +614,9 @@ class ReadmeFieldFixesTest(unittest.TestCase):
                 self.assertNotIn(needle, text)
         with self.subTest(check="title"):
             self.assertEqual(lines[0], "# Mistral Vibe ACP for Hermes Agent")
-        subscription_lines = [line for line in lines if "subscription" in line.lower()]
+        # The section "## About this fork", before "## Install", has its own exact test (test_readme_fork.py).
+        subscription_lines = [line for line in lines[lines.index("## Install"):]
+                              if "subscription" in line.lower()]
         with self.subTest(check="subscription lines"):
             self.assertEqual(len(subscription_lines), 2)
             self.assertEqual(subscription_lines[0], LINE_17)

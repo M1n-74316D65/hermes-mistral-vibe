@@ -328,6 +328,8 @@ class OfferedModelsTest(unittest.TestCase):
     def test_readme_lists_discovered_models(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
         lines = text.split("\n")
+        # Positions count from "## Install": the section "## About this fork" comes before it.
+        lines = lines[lines.index("## Install") - 4:]
         self.assertEqual(lines[22], LINE_23)
         self.assertEqual(lines[23], "")
         self.assertEqual(lines[24], PARAGRAPH_25)

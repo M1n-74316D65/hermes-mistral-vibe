@@ -2,12 +2,40 @@
 
 A community model provider that uses the local Mistral Vibe CLI over Agent Client Protocol (ACP). Hermes owns the conversation, structured tool calls, approvals, execution and streaming display. This is an independent integration, not endorsed by Mistral or Nous Research. It does not use the separate `mistral-vibe` HTTP plugin.
 
+## About this fork
+
+This is an unofficial community fork of [Thorballer/hermes-mistral-acp](https://github.com/Thorballer/hermes-mistral-acp). It is not affiliated with or endorsed by Mistral AI or Nous Research. The upstream history, its MIT license and its copyright notice are kept; the commits on top of upstream `9afaa3e` are this fork's changes. The plugin's internal name is still `mistral-acp`, so it installs into the same folder as the upstream plugin.
+
+To install this fork, follow Install below. `hermes plugins install Thorballer/hermes-mistral-acp` installs the upstream plugin instead, which needs Mistral Vibe 2.24.5.
+
+What the fork changes:
+
+- Runs on Mistral Vibe 3.2.7 through Vibe's unified runtime. Vibe 2.24.5, which upstream pins, is no longer supported.
+- Lists the models the signed-in Vibe offers and refuses any other model before calling Mistral. Hermes gets the context window of seven known models.
+- Passes the HTTP status of a Mistral failure to Hermes, so that Hermes can classify it (`auth`, `billing`, `rate_limit`, `server_error` and others) and choose how to recover.
+- Bounds each call by the time windows listed under Timeouts, and reports a timeout to Hermes when one of these windows expired, not when one of Vibe's own stall limits ends a reply.
+- Makes `--hermes-native` a real switch between native and stock modes, based on Thorballer/hermes-mistral-acp#2 by kyoto-aircon.
+- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor` and `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen).
+- Keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.
+- Adds contract tests that run the real Vibe 3.2.7 wheel against a local fake Mistral server, and a GitHub Actions workflow.
+
+Status and known limits:
+
+- Tested on macOS with Hermes Agent 1.0.7 and Mistral Vibe 3.2.7. Not tested on Linux or Windows, and the GitHub Actions workflow has not run yet.
+- Stock mode (without `--hermes-native`) is not validated on Vibe 3.2.7.
+- A temperature or a reasoning effort set in Hermes is not applied: Vibe's own defaults apply.
+- Image inputs are not supported.
+- Billing on a Mistral Vibe subscription is not guaranteed: see Billing below.
+- A network failure that lasts a whole turn can lead to dozens of calls: 54 were measured with Hermes Agent 1.0.7 (see Errors below).
+
+How it was made: Hermes Agent ran the work and wrote the briefs and the prompts. Mistral Vibe (model Mistral 5 Flash) wrote the code and the tests into the repository; most prompts gave it the exact text to write. Every change was checked by the tests and reviewed adversarially by OpenAI Codex before it was committed: the 13 reviews that made the changes above took 19 Codex passes and found 7 issues, all fixed. After them the plugin had 354 tests; upstream had 28. The plugin was also tried for real through Hermes Agent 1.0.7 on a Mistral Vibe subscription. Docstrings and comments refer to review rounds (such as r11) and to criteria of review briefs (such as N7) that are not published.
+
 ## Install
 
-Requires Hermes Agent **0.23.4 or newer**, `uv`, and **Mistral Vibe 3.2.7**, the only Vibe version validated with this plugin; Vibe 2.24.5 is no longer supported. The release was tested on macOS. Install that exact version and sign in to Vibe first:
+Requires Hermes Agent (tested with **1.0.7**), `uv`, and **Mistral Vibe 3.2.7**, the only Vibe version validated with this plugin; Vibe 2.24.5 is no longer supported. The release was tested on macOS. Install that exact version and sign in to Vibe first:
 
 ```sh
-hermes plugins install Thorballer/hermes-mistral-acp --enable
+hermes plugins install adrione/hermes-mistral-vibe --enable
 VIBE_TOOLS="$HOME/.local/share/hermes-mistral-acp/tools"
 python3.12 -m venv "$VIBE_TOOLS/mistral-vibe"
 "$VIBE_TOOLS/mistral-vibe/bin/python" -m pip install --require-hashes \
