@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 import re
 import sys
+import threading
+import time
 
 from agent.acp_client import ACPClient
 from providers import register_provider
@@ -11,13 +13,29 @@ from providers.base import ProviderProfile
 
 _LISTED_MODEL = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 
-# Context windows Hermes may use for the models Vibe 2.24.5 offers. Vibe 2.24.5 names its default model
-# `mistral-vibe-cli-latest` "Mistral Medium 3.5" (vibe/core/config/vibe_schema.py:116-127), and Mistral's model
-# card gives "Context window 256K" (read 2026-12-20): 256_000 is the smaller reading of "256K" and equals Hermes'
-# current fallback, so only the fallback warning changes. `devstral-small` is not declared: its alias belongs to
-# Devstral Small 2, retired 2026-03-31 per Mistral's table, and the model it serves now is unknown. `local` is
-# llama.cpp on 127.0.0.1:8080, not a Mistral model, and is not declared either.
-CONTEXT_LENGTHS = {'mistral-medium-3.5': 256_000}
+# Context windows Hermes may use, for the seven models of the real account's catalog of 2026-12-21. Each
+# value is the smaller of the model's max_context_length in that catalog and 400,000, the compaction
+# threshold Vibe 3.2.7 reported for its own conversations on that account (the built-in default's
+# auto_compact_threshold, vibe/core/config/vibe_schema.py:272). The native mode does not run Vibe's loop
+# and Vibe bounds neither number on this transport, so the smaller is declared. Any other model stays
+# undeclared: get_model_context_length answers None and Hermes keeps its own fallback and warning.
+CONTEXT_LENGTHS = {'mistral-large-4-0': 400_000, 'mistral-5-0-flash': 400_000, 'mistral-5-0-nano': 400_000,
+                   'mistral-medium-latest': 262_144, 'zai-glm-5-3': 400_000, 'zai-glm-5-3-flash': 400_000,
+                   'deepseek-v4-1-flash-1017': 400_000}
+
+# Vibe 3.2.7's built-in default model (vibe/core/config/vibe_schema.py:259-273), the one model it offers
+# without a catalog. A discovery that offers only it says nothing about the account's catalog, so it gives
+# None and Hermes keeps its own list or falls back to this model.
+VIBE_DEFAULT_MODEL = 'mistral-large-4-0'
+
+# One discovery at a time, memoized per launch home: a result with rows is reused for DISCOVERY_TTL
+# seconds, a None result for DISCOVERY_RETRY seconds, and one discovery budgets DISCOVERY_TIMEOUT seconds
+# from spawn to the session/new answer.
+DISCOVERY_TIMEOUT = 10.0
+DISCOVERY_TTL = 600.0
+DISCOVERY_RETRY = 60.0
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERED = {}
 
 
 def _load_sibling(name):
@@ -88,6 +106,32 @@ _native = _load_sibling('native_provider')
 _client = _native.client_class(VibeTransport, _STREAM, _load_sibling('live_stream'), _load_sibling('warm_session'))
 
 
+def _discover():
+    """The models one short Vibe session offers, as a tuple of `offered_models` rows, or None.
+
+    Builds the plugin's own transport, opens one ACP session within DISCOVERY_TIMEOUT (initialize then
+    session/new only; this sends no request of its own) and reads the model list of the session/new
+    answer. The process is ended before this returns, on success, error and timeout. _STREAM is None
+    while it runs, so a discovery never attaches its process to a live stream, and the caller's value is
+    back afterwards. Any exception, an empty result, or the one built-in default model Vibe offers
+    without a catalog give None. Nothing holding an id, a label, an error text or stderr is logged: at
+    most one DEBUG line names the exception's class.
+    """
+    token = _STREAM.set(None)
+    try:
+        transport = VibeTransport()
+        with transport._session(DISCOVERY_TIMEOUT, allow_file_requests=False) as (session, _request):
+            rows = _native.offered_models(session, transport.model_entry_disabled)
+    except Exception as exc:
+        _native.log.debug('Vibe model discovery failed (%s)', type(exc).__name__)
+        return None
+    finally:
+        _STREAM.reset(token)
+    if not rows or (len(rows) == 1 and rows[0]['id'] == VIBE_DEFAULT_MODEL):
+        return None
+    return tuple(rows)
+
+
 class MistralACPProfile(ProviderProfile):
     def create_client(self, **kwargs):
         # Always use this package's scoped launcher, not an inherited launcher
@@ -104,6 +148,47 @@ class MistralACPProfile(ProviderProfile):
         if isinstance(model, str):
             return CONTEXT_LENGTHS.get(model)
         return None
+
+    def discover_models(self, **kwargs):
+        """The models a short Vibe session offers, as new {"id", "label", "note"} dicts, or None.
+
+        None without starting anything when the launch home is None or unreadable (hosted,
+        foreign-profile and unbound multiplex scopes: the same rule as a turn). Otherwise the memo per
+        home, under the lock for the whole check and discovery so at most one runs at a time and a caller
+        that waited reuses the entry it finds: a result with rows is reused for DISCOVERY_TTL seconds, a
+        None result for DISCOVERY_RETRY seconds. The returned list and dicts are new on every call; the
+        note is the label, or empty when the label is the id.
+        """
+        try:
+            home = _native._pool_home()
+        except Exception:
+            return None
+        if home is None:
+            return None
+        with _DISCOVERY_LOCK:
+            entry = _DISCOVERED.get(home)
+            if entry is None or time.monotonic() - entry[0] >= (
+                    DISCOVERY_RETRY if entry[1] is None else DISCOVERY_TTL):
+                result = _discover()
+                _DISCOVERED[home] = (time.monotonic(), result)
+            else:
+                result = entry[1]
+        if result is None:
+            return None
+        return [{'id': row['id'], 'label': row['label'],
+                 'note': row['label'] if row['label'] != row['id'] else ''} for row in result]
+
+    def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
+        """The discovered model ids as a new list, or None; the arguments are ignored."""
+        rows = self.discover_models()
+        if rows is None:
+            return None
+        return [row['id'] for row in rows]
+
+    def invalidate_catalog_cache(self):
+        """Empty the memo under the lock, so the next picker asks Vibe again."""
+        with _DISCOVERY_LOCK:
+            _DISCOVERED.clear()
 
 
 register_provider(MistralACPProfile(
@@ -122,6 +207,6 @@ register_provider(MistralACPProfile(
     supports_health_check=False,
     supports_vision=False,
     supports_streaming=True,
-    fallback_models=('mistral-medium-3.5', 'devstral-small'),
-    model_aliases={'medium': 'mistral-medium-3.5', 'devstral': 'devstral-small'},
+    fallback_models=('mistral-large-4-0',),
+    model_aliases={},
 ))

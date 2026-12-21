@@ -121,12 +121,11 @@ class ContractModelsTest(ModelsContractCase):
         self.assertEqual(option["currentValue"], "mistral-large-4-0")
         self.assertEqual([item.get("value") for item in option["options"]], OFFERED)
         keywords = profile_keywords()
-        # Until r12 the plugin still lists Vibe 2.24.5's models: none of them is offered by 3.2.7.
-        self.assertEqual(len(keywords["fallback_models"]), 2)
+        # The fallback is Vibe 3.2.7's built-in default model, the one model this fake (no catalog) offers.
+        self.assertEqual(keywords["fallback_models"], ("mistral-large-4-0",))
         for value in keywords["fallback_models"]:
-            self.assertNotIn(value, OFFERED)
-        for value in keywords["model_aliases"].values():
-            self.assertIn(value, keywords["fallback_models"])
+            self.assertIn(value, OFFERED)
+        self.assertEqual(keywords["model_aliases"], {})
 
     def test_tool_dir_variable_on_the_real_wheel(self):
         self.fake = fake_mistral.FakeMistral("text")

@@ -16,6 +16,55 @@ STALL_MARGIN = 5.0  # lets Vibe report its own timeout first
 log = logging.getLogger("agent.vibe_acp")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 _AFFINITY = re.compile(r"[0-9a-f]{64}")
+OFFERED_LIMIT = 32
+
+
+def offered_models(session, disabled=None):
+    """The models a Vibe session offers, as new {"id": str, "label": str} dicts in Vibe's order.
+
+    Only the first configOptions item whose id or category is "model" is read, and entries are
+    read only while fewer than OFFERED_LIMIT rows are kept, so an entry past the limit is never
+    touched. An entry is kept when it is a dict, disabled(entry) is false (when disabled is
+    given), its value is a str that fully matches _MODEL_NAME and was not kept before. The label
+    is the entry's name when that is a str of 1 to 80 printable ASCII characters (space to ~)
+    equal to name.strip(), otherwise the id. Pure: it never raises on JSON-shaped input, never
+    changes it and keeps no state between calls.
+    """
+    if not isinstance(session, dict):
+        return []
+    config_options = session.get("configOptions")
+    if not isinstance(config_options, list):
+        return []
+    option = None
+    for item in config_options:
+        if isinstance(item, dict) and "model" in (item.get("id"), item.get("category")):
+            option = item
+            break
+    if option is None:
+        return []
+    options = option.get("options")
+    if not isinstance(options, list):
+        return []
+    rows = []
+    kept = set()
+    for entry in options:
+        if len(rows) >= OFFERED_LIMIT:
+            break
+        if not isinstance(entry, dict):
+            continue
+        if disabled is not None and disabled(entry):
+            continue
+        value = entry.get("value")
+        if not isinstance(value, str) or not _MODEL_NAME.fullmatch(value) or value in kept:
+            continue
+        kept.add(value)
+        name = entry.get("name")
+        label = value
+        if (isinstance(name, str) and 1 <= len(name) <= 80 and name == name.strip()
+                and all(" " <= char <= "~" for char in name)):
+            label = name
+        rows.append({"id": value, "label": label})
+    return rows
 
 
 def repair_launcher(command, default):

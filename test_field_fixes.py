@@ -379,9 +379,9 @@ class PluginFieldsTest(unittest.TestCase):
         self.assertEqual(profile.name, "mistral-acp")
         self.assertEqual(profile.aliases, ("vibe-acp", "mistral-vibe-acp", "mistral-acp-native"))
         self.assertEqual(profile.display_name, "Mistral Vibe (subscription)")
-        self.assertEqual(profile.fallback_models, ("mistral-medium-3.5", "devstral-small"))
+        self.assertEqual(profile.fallback_models, ("mistral-large-4-0",))
         self.assertIs(type(profile.fallback_models), tuple)
-        self.assertEqual(profile.model_aliases, {"medium": "mistral-medium-3.5", "devstral": "devstral-small"})
+        self.assertEqual(profile.model_aliases, {})
         for target in profile.model_aliases.values():
             self.assertIn(target, profile.fallback_models)
         self.assertNotIn("local", profile.fallback_models)
@@ -394,21 +394,25 @@ class PluginFieldsTest(unittest.TestCase):
         self.assertEqual(self.plugin.VibeTransport.label, "Mistral Vibe ACP")
 
     def test_context_lengths(self):
-        self.assertEqual(self.plugin.CONTEXT_LENGTHS, {"mistral-medium-3.5": 256000})
+        expected = {"mistral-large-4-0": 400000, "mistral-5-0-flash": 400000, "mistral-5-0-nano": 400000,
+                          "mistral-medium-latest": 262144, "zai-glm-5-3": 400000,
+                          "zai-glm-5-3-flash": 400000, "deepseek-v4-1-flash-1017": 400000}
+        self.assertEqual(len(expected), 7)
+        self.assertEqual(self.plugin.CONTEXT_LENGTHS, expected)
         self.assertIs(type(self.plugin.CONTEXT_LENGTHS), dict)
         self.assertIn("get_model_context_length", vars(self.plugin.MistralACPProfile))
         parameters = inspect.signature(self.plugin.MistralACPProfile.get_model_context_length).parameters
         self.assertEqual(list(parameters), ["self", "model"])
         profiles = [self.recorded[0], self.plugin.MistralACPProfile(name="mistral-acp-under-test")]
         for profile in profiles:
-            value = profile.get_model_context_length("mistral-medium-3.5")
-            self.assertEqual(value, 256000)
-            self.assertIs(type(value), int)
-            for model in ("devstral-small", "local", "mistral-large-4", "", None, "MISTRAL-MEDIUM-3.5",
-                          " mistral-medium-3.5", "mistral-medium-3.5 ", "mistral-medium-3.5\n",
-                          "mistral-vibe-cli-latest", "medium", "devstral", "mistral-medium-3-5-26-04",
-                          "mistral-medium-latest", b"mistral-medium-3.5", ["mistral-medium-3.5"],
-                          {"mistral-medium-3.5": 1}, 256000, 3.5):
+            for model, window in expected.items():
+                value = profile.get_model_context_length(model)
+                self.assertEqual(value, window)
+                self.assertIs(type(value), int)
+            for model in ("mistral-medium-3.5", "devstral-small", "local", "mistral-large-4", "", None,
+                          "MISTRAL-5-0-FLASH", " mistral-5-0-flash", "mistral-5-0-flash ", "mistral-5-0-flash\n",
+                          "mistral-5-flash", "medium", "devstral", "mistral-6-0-preview",
+                          b"mistral-5-0-flash", ["mistral-5-0-flash"], {"mistral-5-0-flash": 1}, 400000, 3.5):
                 with self.subTest(model=model):
                     self.assertIsNone(profile.get_model_context_length(model))
         lines = (ROOT / "__init__.py").read_text(encoding="utf-8").splitlines()
@@ -421,7 +425,8 @@ class PluginFieldsTest(unittest.TestCase):
             index -= 1
         joined = "\n".join(reversed(comment))
         self.assertIn("vibe_schema.py", joined)
-        self.assertIn("256K", joined)
+        self.assertIn("max_context_length", joined)
+        self.assertIn("2026-12-21", joined)
 
     def test_unknown_model_message(self):
         with self.subTest(case=1):
@@ -526,16 +531,15 @@ INSTALL_BLOCK = (
     "```"
 )
 LINE_15 = "Vibe offers to update itself, and an update replaces 3.2.7: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`config.toml` in `VIBE_HOME`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present."
-LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider "
-           "mistral-acp -m mistral-5-0-flash`. Vibe 3.2.7 offers the models of the Mistral account it is signed in "
-           "to, under the ids it lists (Mistral 5 Flash was `mistral-5-0-flash` in our tests); without `-m`, Vibe's "
-           "own default model answers. Give `-m` one of those ids exactly: an alias that Vibe itself accepts, such "
-           "as `mistral-5-flash`, is refused by Hermes like any model Vibe does not list. A model Vibe does not "
-           "offer is refused before any call to Mistral, with Hermes' `model_not_found` verdict, rather than "
-           "silently switched; the refusal message lists the ids Vibe offers. Until a later release, the model "
-           "names and aliases Hermes lists for this provider (`mistral-medium-3.5`, `devstral-small`, `medium`, "
-           "`devstral`) are those of Vibe 2.24.5, and Hermes uses its default context window for every model Vibe "
-           "3.2.7 offers.")
+LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mi"
+           "stral-acp -m mistral-5-0-flash`. For this provider Hermes lists the models the signed-in Vibe 3.2.7 "
+           "offers, under the ids Vibe gives them: on the account we tested, seven models, among them `mistral-l"
+           "arge-4-0` (Vibe's default model) and `mistral-5-0-flash` (Mistral 5 Flash). `hermes model` also show"
+           "s the name Vibe gives each model, such as `Mistral 5 Flash (Preview)`; `/model` and the app show the"
+           " ids. Without `-m`, Vibe's own default model answers. Give `-m` one of the listed ids exactly: an al"
+           "ias that Vibe itself accepts, such as `mistral-5-flash`, is refused like any model Vibe does not lis"
+           "t. A model Vibe does not offer is refused before any call to Mistral, with Hermes' `model_not_found`"
+           " verdict, rather than silently switched; the refusal message lists the ids Vibe offers.")
 DIAGNOSE_TOOL_DIR = ("- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it "
                      "(`MISTRAL_ACP_VIBE_TOOL_DIR`, `UV_TOOL_DIR`, `uv tool dir` or `default`).")
 DIAGNOSE_PYTHON = ("- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not "

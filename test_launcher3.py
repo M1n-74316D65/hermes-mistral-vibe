@@ -460,12 +460,11 @@ class Launcher3Test(SignInCase):
         self.assertIn("      - name: Vibe venv (hashed Vibe 3.2.7)\n", workflow)
         self.assertIn("      - name: Contract tests (real Vibe 3.2.7, local fake Mistral server)\n", workflow)
         self.assertNotIn("2.24.5", workflow)
-        # e52a1b5's bytes with only that hint changed (N13), and with only the two step names changed (N14).
+        # e52a1b5's bytes with only the two step names changed (N14); __init__.py changed again in r12.
         expected = {
-            "__init__.py": "e80b17ce8e4df310123b566d99b0d7c561a062906ed821b87326f31ad8c8ab25",
             ".github/workflows/ci.yml": "17be2484114cc723479429c106737ef16fe602b41caa8bc78ce617f81fce341f",
         }
-        self.assertEqual(len(expected), 2)
+        self.assertEqual(len(expected), 1)
         for rel, digest in expected.items():
             with self.subTest(file=rel):
                 self.assertEqual(hashlib.sha256((ROOT / rel).read_bytes()).hexdigest(), digest)

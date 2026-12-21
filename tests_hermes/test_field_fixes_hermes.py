@@ -90,11 +90,11 @@ class FieldFixesHermesTest(unittest.TestCase):
 
     def test_context_length_reaches_hermes(self):
         self.assertIs(providers.get_provider_profile(PROFILE_NAME), profile)
-        agent.model_metadata._FALLBACK_WARNED.discard(("mistral-medium-3.5", BASE_URL))
+        agent.model_metadata._FALLBACK_WARNED.discard(("mistral-5-0-flash", BASE_URL))
         with self.assertNoLogs("agent.model_metadata", level="WARNING"):
             value = agent.model_metadata.get_model_context_length(
-                "mistral-medium-3.5", base_url=BASE_URL, provider=PROFILE_NAME)
-        self.assertEqual(value, 256000)
+                "mistral-5-0-flash", base_url=BASE_URL, provider=PROFILE_NAME)
+        self.assertEqual(value, 400000)
         self.assertIs(type(value), int)
         agent.model_metadata._FALLBACK_WARNED.discard(("devstral-small", BASE_URL))
         with self.assertLogs("agent.model_metadata", level="WARNING") as logs:
