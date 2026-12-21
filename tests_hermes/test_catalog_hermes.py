@@ -497,7 +497,8 @@ class ProfileShapeTest(CatalogCase):
         self.assertEqual(keywords, {"name", "aliases", "api_mode", "display_name", "description",
                                     "signup_url", "env_vars", "base_url", "auth_type", "process_command",
                                     "process_args", "login_args", "supports_health_check", "supports_vision",
-                                    "supports_streaming", "fallback_models", "model_aliases"})
+                                    "supports_streaming", "fallback_models", "model_aliases",
+                                    "classify_api_error"})
         values = {keyword.arg: keyword.value for keyword in calls[0].keywords}
         self.assertEqual(ast.literal_eval(values["fallback_models"]), ("mistral-large-4-0",))
         self.assertEqual(ast.literal_eval(values["model_aliases"]), {})
@@ -928,7 +929,8 @@ class RefusalTest(CatalogCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     transport._select_requested_model(session, request, "mistral-5-flash")
                 error = ctx.exception
-                self.assertIs(type(error), RuntimeError)
+                self.assertIs(type(error), plugin.VibeModelNotOffered)
+                self.assertIsInstance(error, RuntimeError)
                 self.assertEqual(str(error), REFUSAL_5_FLASH)
                 self.assertEqual(requests, [])
                 verdict = classify_api_error(error, provider=PROFILE_NAME, model="mistral-5-flash")

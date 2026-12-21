@@ -379,10 +379,10 @@ def install(agent_class):
             if retry is not None and delta_received:
                 raise _StreamRestart()
 
-        async def run_harness(snapshot):
+        async def run_harness(snapshot, harness_config):
             try:
                 return await execute_mistral_completion(
-                    messages, tools_to_send, call_config, snapshot, route,
+                    messages, tools_to_send, harness_config, snapshot, route,
                     stream=stream, metadata=metadata, on_retry=on_retry if stream else None,
                     on_delta=on_delta if stream else None)
             except _StreamRestart as restart:
@@ -399,7 +399,7 @@ def install(agent_class):
             if isinstance(credential, ProviderAuthRequired):
                 raise _AuthRequired(credential)
             try:
-                return await run_harness(credential)
+                return await run_harness(credential, call_config)
             except MistralError as exc:
                 if getattr(exc, "status_code", None) != 401:
                     raise
@@ -412,14 +412,21 @@ def install(agent_class):
                     raise exc
                 if _attr(second, "revision") == _attr(credential, "revision"):
                     raise exc
-                return await run_harness(second)
+                # E4: the replay's retries end 10 s before the same window ends (a copy of the first copy).
+                replay_config = dataclasses.replace(call_config, retry_max_elapsed_time_s=min(
+                    call_config.retry_max_elapsed_time_s, max(0.0, window_end - loop.time() - 10.0)))
+                return await run_harness(second, replay_config)
 
+        # E4: the end of the window the retry budget comes from, taken once before the watchdog starts; a 401
+        # replay keeps only what is left of it.
+        loop = asyncio.get_running_loop()
+        window_end = loop.time() + window
         try:
             if stream:
                 async with _timeout(first_token) as watchdog:
                     result = await attempt()
             else:
-                async with _timeout(total):
+                async with _timeout(total) as watchdog:
                     result = await attempt()
         except httpx2.TransportError as exc:
             raise RequestError.internal_error(
@@ -427,6 +434,10 @@ def install(agent_class):
                  "backend": {"status": None, "message": "Network error", "type": None, "code": None}}
             ) from exc
         except TimeoutError as exc:
+            # E1: only the extension's own watchdog is answered as a timeout; any other TimeoutError (Vibe's
+            # StreamStalledError among them) goes unchanged to the generic boundary of extension().
+            if not watchdog.expired():
+                raise
             error = InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds")
             error.data = {"timeout": which, "seconds": bound}
             raise error from exc

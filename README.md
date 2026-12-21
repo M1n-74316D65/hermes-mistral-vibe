@@ -98,6 +98,7 @@ With Vibe 3.2.7 the plugin does not read the budget itself, so note both figures
 - Both accept a number of seconds from 1 to 3600; any other value is ignored with a warning in the Hermes log and the default is used.
 - Hermes reads both variables in the Hermes process environment and sends them, with the remaining request time, to Vibe in each request. Hermes itself waits 5 seconds longer than each window so that Vibe reports its own timeout first.
 - A non-streamed call has no stall window: it is bounded by Hermes' own request timeout (minus 2 seconds on the Vibe side).
+- Vibe has stall limits of its own, `api_timeout` (720 seconds by default) and `api_stream_idle_timeout` (300 seconds by default) in Vibe's `config.toml`, and the plugin leaves them as they are. With both sets of defaults, the windows above end a silent streamed reply first. When one of Vibe's limits is shorter than the matching window (`api_timeout` against the first-token window, `api_stream_idle_timeout` against the idle window), Vibe ends the reply first (after one retry of its own when no chunk has arrived yet), and Hermes receives the plugin's generic error, not a timeout (see Errors).
 
 ## Errors
 
@@ -105,15 +106,17 @@ Hermes now receives the HTTP status of a Mistral failure. Vibe answers it with t
 
 - 401 or 403 (key refused or access forbidden): `auth`.
 - 402 (payment required, for example an exhausted budget): `billing`.
-- 429 (rate limit): `rate_limit`. Vibe has already retried the request before it gives up, within a budget the plugin bounds (see below).
-- 5xx: `server_error` for 500, 502 and 504, `overloaded` for 503. Vibe has already retried them too, within the same budget.
+- 429 (rate limit): `rate_limit`. Vibe has already retried the request before it gives up, within a budget the plugin bounds, unless the reply had already started streaming (see below).
+- 5xx: `server_error` for 500, 502 and 504, `overloaded` for 503. Vibe has already retried them too, within the same budget, unless the reply had already started streaming.
 - Network failure (connection dropped or refused, no HTTP status): `timeout`.
-- Timeout (Vibe's first-token, idle or total window expired): `timeout`.
+- Timeout (the plugin's first-token, idle or total window expired): `timeout`.
 - Model not offered by this Vibe (an id missing from the session's model list): `model_not_found`, before any call to Mistral; Hermes does not retry it.
 
-Other errors that are not Mistral HTTP or network failures keep the previous generic error. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
+Other errors that are not Mistral HTTP or network failures reach Hermes as a generic error that names only the exception's class, which Hermes classifies as `unknown`: for example `Hermes native completion failed (StreamStalledError)` when one of Vibe's own stall limits ended the reply (see Timeouts). So does an error Mistral reports inside a reply that had already started streaming: Hermes does not see its status. The model refusal keeps `model_not_found` whatever words the ids hold, such as `overloaded`, `rate_limit` or `quota`: the plugin gives Hermes that verdict itself. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
 
-Vibe 3.2.7 retries a 429, a 5xx and a network failure by itself. For each call the plugin lowers that retry budget to 10 seconds less than the first-token window (streamed) or than the remaining request time (not streamed), never above Vibe's own `api_retry_max_elapsed_time` (300 seconds by default), so that the last failure reaches Hermes with its status before Hermes' own deadline. A refused key or an expired sign-in (401) is asked of Vibe again once, and the request is sent again only when Vibe then gives a different credential.
+Vibe 3.2.7 retries a 429, a 5xx and a network failure by itself. For each call the plugin lowers that retry budget to 10 seconds less than the first-token window (streamed) or than the remaining request time (not streamed), never above Vibe's own `api_retry_max_elapsed_time` (300 seconds by default), so that the last failure reaches Hermes with its status before that window ends. In a streamed reply, once a first chunk (text, reasoning or a tool call) has arrived, Vibe retries nothing: the failure ends the call and reaches Hermes as listed above. A refused key or an expired sign-in (401) is asked of Vibe again once, and the request is sent again only when Vibe then gives a different credential; the retries of the request sent again end 10 seconds before the same window. With an API key in Vibe's `.env` rather than a sign-in, Vibe has no other credential to give, so the request is not sent again: Hermes gets `auth`, and its next call, in a new Vibe session, uses that key again.
+
+Hermes then applies its own policy to what reaches it, as for any provider. It retries a retryable verdict (`rate_limit`, `server_error`, `overloaded`, `timeout`, `unknown`), three attempts by default (`agent.api_max_retries`). Within an attempt it reconnects a network failure by itself up to two more times (`HERMES_STREAM_RETRIES`), and after a 5xx it may send the request again without streaming, at most once a minute. For `timeout`, `server_error` and `overloaded` it may then start up to five more rounds after a wait while nothing has been shown yet (`agent.auto_recovery_cycles`). Every call Hermes makes is a new call to Vibe, with Vibe's own retries inside it, so a failure that lasts a whole turn can cost dozens of calls: 54 were measured for a network failure on Hermes Agent 1.0.7. Hermes does not retry `auth`, `billing`, `format_error` or `model_not_found`.
 
 ## Development
 

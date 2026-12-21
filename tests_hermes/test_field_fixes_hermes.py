@@ -81,7 +81,8 @@ class FieldFixesHermesTest(unittest.TestCase):
         for label, session, expected in cases:
             with self.subTest(case=label):
                 exception, requests = refuse("mistral-large-4", session)
-                self.assertIs(type(exception), RuntimeError)
+                self.assertIs(type(exception), plugin.VibeModelNotOffered)
+                self.assertIsInstance(exception, RuntimeError)
                 self.assertEqual(str(exception), expected)
                 self.assertEqual(requests, [])
                 verdict = classify_api_error(exception, provider=PROFILE_NAME, model="mistral-large-4")

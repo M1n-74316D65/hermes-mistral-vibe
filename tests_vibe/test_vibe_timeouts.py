@@ -165,6 +165,9 @@ class VibeTimeoutsTest(unittest.TestCase):
                 def reschedule(self, when):
                     test.reschedules.append(when - asyncio.get_running_loop().time())
 
+                def expired(self):
+                    return test.expire
+
                 async def __aexit__(self, *exc):
                     if test.expire and exc[0] is None:
                         raise TimeoutError()

@@ -48,6 +48,25 @@ def _load_sibling(name):
     return module
 
 
+class VibeModelNotOffered(RuntimeError):
+    """The requested model is not one this Vibe session offers."""
+
+
+def classify_vibe_error(error, **context):
+    """Hermes' provider-profile hook: model_not_found for this plugin's model refusal, else None.
+
+    Only the class of `error` is read (never its text, which holds untrusted model ids); the other arguments are
+    ignored. It never raises and logs nothing, and every call returns a new dict.
+    """
+    try:
+        refused = isinstance(error, VibeModelNotOffered)
+    except Exception:
+        return None
+    if refused:
+        return {'reason': 'model_not_found', 'retryable': False, 'should_fallback': True}
+    return None
+
+
 class VibeTransport(ACPClient):
     default_command = str(Path(__file__).with_name('vibe-acp-local').resolve())
     default_args = ('--hermes-native',)
@@ -92,7 +111,8 @@ class VibeTransport(ACPClient):
                     if len(kept) == 10:
                         break
             listed = ', '.join(kept) if kept else 'none'
-            raise RuntimeError(f'Unknown model {requested!r} for Mistral Vibe: this Vibe session offers {listed}.')
+            raise VibeModelNotOffered(
+                f'Unknown model {requested!r} for Mistral Vibe: this Vibe session offers {listed}.')
         if option.get('currentValue') != requested:
             selection = request('session/set_config_option', {
                 'sessionId': session['sessionId'], 'configId': option.get('id') or 'model', 'value': requested,
@@ -209,4 +229,5 @@ register_provider(MistralACPProfile(
     supports_streaming=True,
     fallback_models=('mistral-large-4-0',),
     model_aliases={},
+    classify_api_error=classify_vibe_error,
 ))

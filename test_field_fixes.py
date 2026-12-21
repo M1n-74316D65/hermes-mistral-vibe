@@ -368,7 +368,8 @@ class PluginFieldsTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             self.transport()._select_requested_model(session, request, requested)
         exception = caught.exception
-        self.assertIs(type(exception), RuntimeError)
+        self.assertIs(type(exception), self.plugin.VibeModelNotOffered)
+        self.assertIsInstance(exception, RuntimeError)
         self.assertEqual(requests, [])
         return str(exception)
 
@@ -475,13 +476,15 @@ class PluginFieldsTest(unittest.TestCase):
             requests, request = self.recorder()
             with self.assertRaises(RuntimeError) as caught:
                 transport._select_requested_model(REAL_SESSION, request, "mistral-large-4")
-            self.assertIs(type(caught.exception), RuntimeError)
+            self.assertIs(type(caught.exception), self.plugin.VibeModelNotOffered)
+            self.assertIsInstance(caught.exception, RuntimeError)
             self.assertEqual(str(caught.exception),
                              "Unknown model 'mistral-large-4' for Mistral Vibe: this Vibe session offers "
                              "mistral-medium-3.5, local.")
             with self.assertRaises(RuntimeError) as caught:
                 transport._select_requested_model(REAL_SESSION, request, "devstral-small")
-            self.assertIs(type(caught.exception), RuntimeError)
+            self.assertIs(type(caught.exception), self.plugin.VibeModelNotOffered)
+            self.assertIsInstance(caught.exception, RuntimeError)
             self.assertEqual(str(caught.exception),
                              "Unknown model 'devstral-small' for Mistral Vibe: this Vibe session offers "
                              "mistral-medium-3.5, local.")
