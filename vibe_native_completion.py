@@ -1,10 +1,8 @@
 """Opt-in structured completion on the already-authenticated Vibe ACP session."""
 import asyncio
-from contextlib import aclosing
 import json
 import math
 import re
-from time import perf_counter
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -13,6 +11,9 @@ METHOD = "hermes/v1/complete"
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
 _AFFINITY = re.compile(r"[0-9a-f]{64}")
+
+# session id -> UnifiedHarnessBackendAdapter, filled by the __init__ wrapper install() adds (hook F).
+_ADAPTERS = WeakValueDictionary()
 
 
 def file_result_for_model(raw):
@@ -125,22 +126,17 @@ def _cut(value):
     return value[:200] if isinstance(value, str) else None
 
 
-def backend_failure(exc, backend_error, sdk_error):
-    """{status, message, type, code} of a Mistral HTTP or network failure, else None.
+def backend_failure(exc, sdk_error):
+    """{status, message, type, code} of a Mistral HTTP failure, else None.
 
-    Reads only the status, Vibe's parsed provider message and the body text of the exception: never its headers,
-    the request or the key. Any body that does not parse to a JSON object counts as {}.
+    Reads only the status and the body text of the exception: never its headers, the request or the
+    key, and never str(exc) (F5: it holds the whole body). Any body that does not parse to a JSON
+    object counts as {}.
     """
-    if backend_error is not None and isinstance(exc, backend_error):
-        status = getattr(exc, "status", None)
-        message = getattr(exc, "parsed_error", None)
-        text = getattr(exc, "body_text", None)
-    elif sdk_error is not None and isinstance(exc, sdk_error):
-        status = getattr(exc, "status_code", None)
-        message = None
-        text = getattr(exc, "body", None)
-    else:
+    if sdk_error is None or not isinstance(exc, sdk_error):
         return None
+    status = getattr(exc, "status_code", None)
+    text = getattr(exc, "body", None)
     if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
         status = None
     body = {}
@@ -152,9 +148,8 @@ def backend_failure(exc, backend_error, sdk_error):
     if not isinstance(body, dict):
         body = {}
     nested = body.get("error") if isinstance(body.get("error"), dict) else {}
-    if not isinstance(message, str):
-        message = next((item for item in (body.get("message"), nested.get("message"), body.get("detail"))
-                        if isinstance(item, str)), None)
+    message = next((item for item in (body.get("message"), nested.get("message"), body.get("detail"))
+                    if isinstance(item, str)), None)
     kind = next((item for item in (body.get("type"), nested.get("type")) if isinstance(item, str)), None)
     code = next((item for item in (body.get("code"), nested.get("code"))
                  if isinstance(item, (str, int)) and not isinstance(item, bool)), None)
@@ -163,134 +158,347 @@ def backend_failure(exc, backend_error, sdk_error):
 
 
 def install(agent_class):
+    """Hook F: Hermes' completions run on the session's own Vibe 3.2.7 unified runtime."""
+    import dataclasses
+    import functools
+    from types import SimpleNamespace
+    from typing import Literal
+
+    import httpx2
+    import pydantic
     from acp import RequestError
     from acp.schema import AgentMessageChunk, AgentThoughtChunk, TextContentBlock
+    from mistralai.client.errors import MistralError
+    from mistralai_vibe_local_harness.protocol import (
+        RustCompletionResultToolCallPart,
+        RustMessage,
+        RustReasoningPart,
+        RustReasoningTextContent,
+        RustTextContentBlock,
+        RustToolDefinition,
+    )
+    from mistralai_vibe_local_harness.vibe import ProviderAuthRequired
+    from mistralai_vibe_local_harness.vibe.adapters.mistral import execute_mistral_completion
     from vibe.acp.exceptions import InvalidRequestError
-    from vibe.app_server._legacy_session_runtime import LegacySessionRuntimeController
-    from vibe.core.config import DEFAULT_MISTRAL_API_ENV_KEY
-    from vibe.core.tools.mcp.registry import MCPRegistry
-    from vibe.core.types import AvailableTool, LLMMessage
-    try:
-        from vibe.core.llm.exceptions import BackendError
-    except ImportError:
-        BackendError = None
-    try:
-        from mistralai.client.errors import MistralError
-    except ImportError:
-        MistralError = None
+    from vibe.app_server._unified_harness_backend_adapter import UnifiedHarnessBackendAdapter
 
-    loops = WeakValueDictionary()
-    original_open = LegacySessionRuntimeController._open_runtime
+    RUNTIME_ERROR = "Hermes native completion requires Vibe's unified session runtime"
+
+    class _AuthRequired(Exception):
+        """Carries a ProviderAuthRequired (a frozen dataclass, not an exception) to the N7 boundary.
+
+        The dataclass itself can neither be raised nor caught; this wrapper can. Its args stay empty
+        so no text of the carried object reaches an answer or a traceback (F7).
+        """
+
+        def __init__(self, required):
+            super().__init__()
+            self.required = required
+
+    class _StreamRestart(Exception):
+        """Raised by the retry observer: the harness would retry a stream this call already got a delta of.
+
+        It is raised inside the harness's `except` block for the failed attempt, so its `__context__` is that
+        failure; the call answers that failure (N7), never this class. Its args stay empty.
+        """
+
+    class _ToolFunction(pydantic.BaseModel):
+        name: str
+        description: str = ""
+        parameters: dict = {}
+
+    class _ToolRow(pydantic.BaseModel):
+        type: Literal["function"]
+        function: _ToolFunction
+
+    rust_message = pydantic.TypeAdapter(RustMessage)
+
+    def _attr(obj, name):
+        """Read an attribute of Vibe's runtime objects; a missing one is an invalid request, never AttributeError."""
+        try:
+            return getattr(obj, name)
+        except AttributeError:
+            raise InvalidRequestError(RUNTIME_ERROR) from None
+
+    def _constant(value):
+        def get():
+            return value
+
+        return get
+
+    original_init = UnifiedHarnessBackendAdapter.__init__
+
+    @functools.wraps(original_init)
+    def registering_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        session_id = getattr(self, "session_id", None)
+        if isinstance(session_id, str):
+            _ADAPTERS[session_id] = self
+
+    def no_mcp_discovery(self, *args, **kwargs):
+        # F11: no MCP server of Vibe's config starts in native mode; Hermes owns the tool loop.
+        return None
+
     original_extension = getattr(agent_class, "ext_method", None)
 
-    async def open_runtime(self, *args, **kwargs):
-        opened = await original_open(self, *args, **kwargs)
-        loop = opened.agent_loop
-        loops[loop.session_id] = loop
-        return opened
+    async def complete(agent, params):
+        # N5.1: the session's own unified-runtime adapter and its config, checked at call time.
+        session = agent._get_session(params.get("sessionId"))
+        adapter = _ADAPTERS.get(session.id)
+        if adapter is None:
+            raise InvalidRequestError(RUNTIME_ERROR)
+        config = _attr(adapter, "_adapter_config")
+        if not (dataclasses.is_dataclass(config) and not isinstance(config, type)):
+            raise InvalidRequestError(RUNTIME_ERROR)
+        if _attr(config, "backend") != "mistral":
+            raise InvalidRequestError("Hermes native completion requires Vibe's Mistral backend")
+        if params.get("model") not in (None, _attr(config, "active_model_alias")):
+            raise InvalidRequestError("Vibe runtime did not activate the requested model")
+        # N5.4: validation and conversion; every KeyError, TypeError and ValueError is an invalid request.
+        try:
+            rows = prepare_messages(params["messages"], SimpleNamespace)
+            tool_rows = prepare_tools(params.get("tools") or [], _ToolRow)
+            choice = params.get("toolChoice")
+            if isinstance(choice, dict):
+                name = choice["function"]["name"]
+                if not any(row.function.name == name for row in tool_rows):
+                    raise ValueError("Requested tool was not supplied")
+                raise ValueError("Mistral Vibe 3.2.7 cannot force a tool choice")
+            if choice in ("required", "any"):
+                raise ValueError("Mistral Vibe 3.2.7 cannot force a tool choice")
+            if choice not in (None, "auto", "none"):
+                raise ValueError("Unsupported tool choice")
+            messages = []
+            tool_names = {}
+            for row in rows:
+                if row.role == "assistant":
+                    parts = []
+                    reasoning = row.reasoning_content
+                    if isinstance(reasoning, str) and reasoning:
+                        parts.append({"type": "reasoning",
+                                      "content": [{"type": "text", "text": reasoning}]})
+                    content = row.content
+                    if isinstance(content, str) and content:
+                        parts.append({"type": "text", "text": content})
+                    for call in row.tool_calls or ():
+                        call_id = call["id"]
+                        function = call["function"]
+                        raw = function["arguments"]
+                        try:
+                            value = json.loads(raw)
+                        except ValueError as exc:
+                            arguments = {"type": "invalid_json", "raw": raw, "error": str(exc)}
+                        else:
+                            arguments = {"type": "json", "raw": raw, "value": value}
+                        parts.append({"type": "tool_call", "id": call_id,
+                                      "name": function["name"], "arguments": arguments})
+                        if isinstance(call_id, str) and isinstance(function, dict):
+                            tool_names[call_id] = function.get("name")
+                    if not parts:
+                        parts.append({"type": "text", "text": ""})
+                    messages.append(rust_message.validate_python(
+                        {"role": "assistant", "content": parts}))
+                elif row.role == "tool":
+                    messages.append(rust_message.validate_python({
+                        "role": "tool",
+                        "tool_call_id": row.tool_call_id,
+                        "name": tool_names.get(row.tool_call_id) or row.name or "tool",
+                        "outcome": "success",
+                        "content": ([{"type": "text", "text": row.content}]
+                                    if row.content else []),
+                    }))
+                else:
+                    messages.append(rust_message.validate_python(
+                        {"role": row.role,
+                         "content": [{"type": "text", "text": row.content or ""}]}))
+            tools_to_send = [] if choice == "none" else [
+                RustToolDefinition(name=row.function.name,
+                                   description=row.function.description,
+                                   parameters=row.function.parameters)
+                for row in tool_rows]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidRequestError(str(exc)) from exc
+        # N5.5: a per-call copy of the config; the session's own object is never changed.
+        first_token, idle, total = resolve_timeouts(params)
+        stream = params.get("stream") is True
+        window = first_token if stream else total
+        changes = {"retry_max_elapsed_time_s": min(
+            _attr(config, "retry_max_elapsed_time_s"), max(0.0, window - 10.0))}
+        affinity = resolve_affinity(params)
+        if affinity is not None:
+            changes["affinity_id"] = _constant(affinity)
+        max_tokens = params.get("maxTokens")
+        if (isinstance(max_tokens, int) and not isinstance(max_tokens, bool)
+                and 1 <= max_tokens <= 1_000_000):
+            changes["max_tokens"] = max_tokens
+        # N2: every changed name must be an init field of the session's config, and the copy must succeed; else
+        # the config is not Vibe's runtime config (never a TypeError or AttributeError out of the extension).
+        if not set(changes) <= {field.name for field in dataclasses.fields(config) if field.init}:
+            raise InvalidRequestError(RUNTIME_ERROR)
+        try:
+            call_config = dataclasses.replace(config, **changes)
+        except (AttributeError, TypeError):
+            raise InvalidRequestError(RUNTIME_ERROR) from None
+        # N5.6.
+        metadata = dict(_attr(config, "completion_metadata")(
+            "agent", 1 if call_type_for(params["messages"]) == "secondary_call" else 0))
+        metadata["message_id"] = str(uuid4())
+        route = _attr(call_config, "active_model")
+        # N9: which watchdog window is current, for the timeout error.
+        bound, which = (first_token, "firstToken") if stream else (total, "total")
+        stream_id = str(uuid4())
+        delta_received = False
+
+        async def on_delta(delta):
+            nonlocal bound, which, delta_received
+            text = _attr(delta, "text")
+            reasoning = _attr(delta, "reasoning")
+            tool_call = _attr(delta, "tool_call")
+            if text or reasoning or tool_call:
+                bound, which = idle, "idle"
+                watchdog.reschedule(asyncio.get_running_loop().time() + idle)
+                delta_received = True
+            if reasoning:
+                await agent.client.session_update(session_id=session.id, update=AgentThoughtChunk(
+                    session_update="agent_thought_chunk", message_id=stream_id,
+                    content=TextContentBlock(type="text", text=reasoning)))
+            if text:
+                await agent.client.session_update(session_id=session.id, update=AgentMessageChunk(
+                    session_update="agent_message_chunk", message_id=stream_id,
+                    content=TextContentBlock(type="text", text=text)))
+            if tool_call:
+                # A tool-call delta still resets the stall watchdog; the client shows a keepalive.
+                await agent.client.session_update(session_id=session.id, update=AgentThoughtChunk(
+                    session_update="agent_thought_chunk", message_id=stream_id,
+                    content=TextContentBlock(type="text", text="inference in progress")))
+
+        async def on_retry(retry):
+            # The harness replays a restarted stream from its first delta through on_delta (mistral.py:141, 271-277),
+            # and a retry backoff after a delta would run inside the idle window (N10): once this call has received
+            # a delta of any kind, the failure that caused the retry ends the call instead.
+            if retry is not None and delta_received:
+                raise _StreamRestart()
+
+        async def run_harness(snapshot):
+            try:
+                return await execute_mistral_completion(
+                    messages, tools_to_send, call_config, snapshot, route,
+                    stream=stream, metadata=metadata, on_retry=on_retry if stream else None,
+                    on_delta=on_delta if stream else None)
+            except _StreamRestart as restart:
+                cause = restart.__context__
+                if isinstance(cause, Exception):
+                    # The failure that caused the retry, mapped by the N7 boundary like any other.
+                    raise cause from None
+                raise
+
+        async def attempt():
+            # N6: the credential comes from the config's own protocol, never from _credential_wait.
+            credentials = _attr(config, "credentials")
+            credential = await _attr(credentials, "resolve")()
+            if isinstance(credential, ProviderAuthRequired):
+                raise _AuthRequired(credential)
+            try:
+                return await run_harness(credential)
+            except MistralError as exc:
+                if getattr(exc, "status_code", None) != 401:
+                    raise
+                # N6: a 401 is replayed once, and only against a different credential revision.
+                # Only .revision is read, compared, never output; token and headers are never touched.
+                await _attr(credentials, "reject")(
+                    observed_revision=_attr(credential, "revision"), reason="http_unauthorized")
+                second = await _attr(credentials, "resolve")()
+                if isinstance(second, ProviderAuthRequired):
+                    raise exc
+                if _attr(second, "revision") == _attr(credential, "revision"):
+                    raise exc
+                return await run_harness(second)
+
+        try:
+            if stream:
+                async with _timeout(first_token) as watchdog:
+                    result = await attempt()
+            else:
+                async with _timeout(total):
+                    result = await attempt()
+        except httpx2.TransportError as exc:
+            raise RequestError.internal_error(
+                {"details": "Network error",
+                 "backend": {"status": None, "message": "Network error", "type": None, "code": None}}
+            ) from exc
+        except TimeoutError as exc:
+            error = InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds")
+            error.data = {"timeout": which, "seconds": bound}
+            raise error from exc
+        except _AuthRequired as exc:
+            raise RequestError.internal_error(
+                {"details": "Mistral Vibe sign-in required",
+                 "backend": {"status": 401, "message": "Mistral Vibe sign-in required",
+                             "type": "vibe_auth_required",
+                             "code": _cut(getattr(exc.required, "reason", None))}})
+        except MistralError as exc:
+            status = getattr(exc, "status_code", None)
+            if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
+                raise
+            raise RequestError.internal_error(
+                {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
+            ) from exc
+        # N8: the answer.
+        parts = _attr(result, "parts")
+        usage = _attr(result, "usage")
+        finish = _attr(result, "finish_reason")
+        if usage is None:
+            raise InvalidRequestError("Vibe backend returned no accounted completion")
+        texts = []
+        reasoning_texts = []
+        tool_calls = []
+        for part in parts:
+            if isinstance(part, RustTextContentBlock):
+                texts.append(_attr(part, "text"))
+            elif isinstance(part, RustReasoningPart):
+                for item in _attr(part, "content"):
+                    if isinstance(item, RustReasoningTextContent):
+                        reasoning_texts.append(_attr(item, "text"))
+            elif isinstance(part, RustCompletionResultToolCallPart):
+                tool_calls.append({"id": _attr(part, "id"), "type": "function",
+                                   "function": {"name": _attr(part, "name"),
+                                                "arguments": _attr(part, "arguments_json")}})
+        message = {}
+        content = "".join(texts)
+        if content:
+            message["content"] = content
+        reasoning_content = "".join(reasoning_texts)
+        if reasoning_content:
+            message["reasoning_content"] = reasoning_content
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        return {"message": message,
+                "model": _attr(config, "active_model_alias"),
+                "usage": {"prompt_tokens": _attr(usage, "input_tokens"),
+                          "completion_tokens": _attr(usage, "output_tokens"),
+                          "cached_tokens": _attr(usage, "cached_input_tokens")},
+                "finishReason": {"stop": "stop", "length": "length", "content_filter": "content_filter",
+                                 "tool_call": "tool_calls"}.get(finish)}
 
     async def extension(self, method, params):
         if method != METHOD:
             if original_extension is None:
                 raise RequestError.method_not_found(f"_{method}")
             return await original_extension(self, method, params)
-        session = self._get_session(params.get("sessionId"))
-        loop = loops.get(session.id)
-        if loop is None:
-            raise InvalidRequestError("Hermes native completion requires Vibe's Python session runtime")
-        model = loop.config.get_active_model()
-        if params.get("model") not in (None, model.alias):
-            raise InvalidRequestError("Vibe runtime did not activate the requested model")
-        provider = loop.config.get_provider_for_model(model)
-        if provider.name != "mistral" or provider.api_key_env_var != DEFAULT_MISTRAL_API_ENV_KEY:
-            raise InvalidRequestError("Hermes native completion requires Vibe's standard Mistral sign-in")
         try:
-            messages = prepare_messages(params["messages"], LLMMessage)
-            tools = prepare_tools(params.get("tools") or [], AvailableTool)
-            choice = params.get("toolChoice")
-            if isinstance(choice, dict):
-                name = choice["function"]["name"]
-                choice = next((tool for tool in tools if tool.function.name == name), None)
-                if choice is None:
-                    raise ValueError("Requested tool was not supplied")
-            elif choice not in (None, "none", "auto", "required", "any"):
-                raise ValueError("Unsupported tool choice")
-            if choice == "required":
-                choice = "any"
-        except (KeyError, TypeError, ValueError) as exc:
-            raise InvalidRequestError(str(exc)) from exc
-        # Use the authenticated runtime's backend and ordinary request builders.
-        # Do not append to its conversation or dispatch through its agent loop.
-        metadata = loop._build_backend_metadata(call_type_for(params["messages"])).model_dump(exclude_none=True)
-        metadata["message_id"] = str(uuid4())
-        # A copy: Vibe's own header dict is never changed; a valid Hermes affinity replaces its session id.
-        headers = dict(loop._get_extra_headers(provider))
-        if (affinity := resolve_affinity(params)) is not None:
-            headers["x-affinity"] = affinity
-        request = dict(model=model, messages=messages, tools=tools or None, tool_choice=choice,
-                       temperature=params.get("temperature", model.temperature),
-                       max_tokens=params.get("maxTokens"), extra_headers=headers,
-                       metadata=metadata)
-        first_token, idle, total = resolve_timeouts(params)
-        bound, which = total, "total"
-        started = perf_counter()
-        try:
-            if params.get("stream"):
-                result = None
-                message_id = str(uuid4())
-                bound, which = first_token, "firstToken"
-                async with aclosing(loop.backend.complete_streaming(**request)) as chunks:
-                    async with _timeout(first_token) as watchdog:
-                        async for part in chunks:
-                            message = part.message
-                            if message.content or message.reasoning_content or message.tool_calls:
-                                bound, which = idle, "idle"
-                                watchdog.reschedule(asyncio.get_running_loop().time() + idle)
-                            if text := message.content:
-                                await self.client.session_update(session_id=session.id, update=AgentMessageChunk(
-                                    session_update="agent_message_chunk", message_id=message_id,
-                                    content=TextContentBlock(type="text", text=text),
-                                ))
-                            elif message.reasoning_content or message.tool_calls:
-                                # Forward the model's own reasoning so the client can show
-                                # progress; fall back to a keepalive when only a tool call
-                                # arrived (that still resets the stall watchdog).
-                                await self.client.session_update(session_id=session.id, update=AgentThoughtChunk(
-                                    session_update="agent_thought_chunk", message_id=message_id,
-                                    content=TextContentBlock(type="text",
-                                                             text=message.reasoning_content or "inference in progress"),
-                                ))
-                            result = part if result is None else result + part
-            else:
-                async with _timeout(total):
-                    result = await loop.backend.complete(**request)
-        except TimeoutError as exc:
-            error = InvalidRequestError(f"Mistral Vibe sent no completion progress for {bound:g} seconds")
-            error.data = {"timeout": which, "seconds": bound}
-            raise error from exc
+            return await complete(self, params)
+        except RequestError:
+            # InvalidRequestError and Vibe's own RequestErrors (SessionNotFoundError) pass unchanged.
+            raise
         except Exception as exc:
-            # A Mistral HTTP or network failure keeps today's -32603 answer and details, plus its status;
-            # any other exception is re-raised unchanged.
-            failure = backend_failure(exc, BackendError, MistralError)
-            if failure is None:
-                raise
-            raise RequestError.internal_error({"details": str(exc), "backend": failure}) from exc
-        if result is None or result.usage is None:
-            raise InvalidRequestError("Vibe backend returned no accounted completion")
-        loop._update_stats(usage=result.usage, time_seconds=perf_counter() - started)
-        reply = result.message.model_dump(include={"content", "reasoning_content", "tool_calls"}, exclude_none=True)
-        return dict(message=reply, model=model.alias, usage=result.usage.model_dump(),
-                    finishReason=result.stop.reason if result.stop else None)
+            # F7: no text of the exception reaches the answer, and nothing is printed or logged here.
+            raise RequestError.internal_error(
+                {"details": f"Hermes native completion failed ({type(exc).__name__})"}) from exc
 
     async def reject_prompt(self, *args, **kwargs):
         raise InvalidRequestError("The Vibe agent loop is disabled: Hermes owns the tool loop")
 
-    async def no_vibe_mcp_tools(self, *args, **kwargs):
-        # Discovery can start a configured stdio server even without a tool call.
-        # All MCP processes and tools for this chat belong to Hermes instead.
-        return {}
-
-    LegacySessionRuntimeController._open_runtime = open_runtime
-    MCPRegistry.get_tools_async = no_vibe_mcp_tools
+    UnifiedHarnessBackendAdapter.__init__ = registering_init
+    UnifiedHarnessBackendAdapter._start_mcp_discovery = no_mcp_discovery
     agent_class.ext_method = extension
     agent_class.prompt = reject_prompt

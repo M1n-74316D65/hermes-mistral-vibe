@@ -15,34 +15,30 @@ ALLOW = "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE"
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 REQUIRED = (
     "acp:RequestError", "acp.schema:AgentMessageChunk", "acp.schema:AgentThoughtChunk",
-    "acp.schema:TextContentBlock", "acp.schema:SetSessionConfigOptionResponse", "vibe.acp.entrypoint:main",
+    "acp.schema:TextContentBlock", "vibe.acp.entrypoint:main",
     "vibe.acp.agent:VibeAcpAgent.ext_method", "vibe.acp.agent:VibeAcpAgent.prompt",
-    "vibe.acp.agent:VibeAcpAgent.set_config_option", "vibe.acp.agent:VibeAcpAgent._get_session",
-    "vibe.acp.agent:VibeAcpAgent._config_options", "vibe.acp.exceptions:InvalidRequestError",
-    "vibe.app_server._legacy_session_runtime:LegacySessionRuntimeController._open_runtime",
-    "vibe.app_server.protocol:ConfigWriteOpWire", "vibe.core.config:DEFAULT_MISTRAL_API_ENV_KEY",
-    "vibe.core.config.layers.overrides:OverridesLayer.NAME",
-    "vibe.core.tools.mcp.registry:MCPRegistry.get_tools_async",
-    "vibe.core.types:AvailableTool", "vibe.core.types:LLMMessage",
-    "vibe.core.agent_loop._loop:AgentLoop._build_backend_metadata",
-    "vibe.core.agent_loop._loop:AgentLoop._get_extra_headers",
-    "vibe.core.agent_loop._loop:AgentLoop._update_stats",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
+    "vibe.acp.agent:VibeAcpAgent._get_session", "vibe.acp.exceptions:InvalidRequestError",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter.__init__",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",
+    "mistralai_vibe_local_harness.vibe:ProviderAuthRequired",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral:execute_mistral_completion",
+    "mistralai_vibe_local_harness.protocol:RustMessage",
+    "mistralai_vibe_local_harness.protocol:RustToolDefinition",
+    "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustReasoningPart",
+    "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
+    "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
+    "mistralai.client.errors:MistralError",
+    "httpx2:TransportError",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
-    "vibe.app_server._legacy_session_runtime", "vibe.app_server.protocol", "vibe.core.config",
-    "vibe.core.config.layers.overrides", "vibe.core.tools.mcp.registry", "vibe.core.types",
-    "vibe.core.agent_loop._loop", "vibe.core.llm.backend.mistral",
+    "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness.vibe",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
+    "mistralai.client.errors", "httpx2",
 )
-MODULE_NAMES = (
-    "acp", "acp.schema", "vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
-    "vibe.app_server", "vibe.app_server._legacy_session_runtime", "vibe.app_server.protocol", "vibe.core",
-    "vibe.core.config", "vibe.core.config.layers", "vibe.core.config.layers.overrides", "vibe.core.tools",
-    "vibe.core.tools.mcp", "vibe.core.tools.mcp.registry", "vibe.core.types", "vibe.core.agent_loop",
-    "vibe.core.agent_loop._loop", "vibe.core.llm", "vibe.core.llm.backend", "vibe.core.llm.backend.mistral",
-)
+# The modules main() itself imports (no other Vibe module): mocked by launch().
+MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
 START_ENV = {
     "MISTRAL_API_KEY": KEY, "DEBUG_MODE": "1", "VIBE_ENABLE_TELEMETRY": "true",
     "VIBE_ENABLE_CONNECTORS": "true", "VIBE_DEFAULT_AGENT": "auto-approve", "VIBE_DISABLED_TOOLS": "[]",
@@ -50,13 +46,14 @@ START_ENV = {
 SAFE_ENV = {
     "VIBE_ENABLE_TELEMETRY": "false", "VIBE_ENABLE_CONNECTORS": "false",
     "VIBE_DEFAULT_AGENT": "ask", "VIBE_DISABLED_TOOLS": '["*"]',
+    "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
-REFUSED_327 = (
-    "Mistral Vibe 3.2.7 is not validated with this plugin (validated: 2.24.5). "
-    "Install 2.24.5, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
+REFUSED_2245 = (
+    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7). "
+    "Install 3.2.7, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
 )
-WARNING_327 = (
-    "Warning: Mistral Vibe 3.2.7 is not validated with this plugin (validated: 2.24.5); "
+WARNING_2245 = (
+    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7); "
     "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1."
 )
 
@@ -131,7 +128,7 @@ def probe(fake):
         return vibe_session_model.probe_symbols()
 
 
-def refuse(argv, env, fake, installed="2.24.5", version_error=None):
+def refuse(argv, env, fake, installed="3.2.7", version_error=None):
     """Run main() with no Vibe module importable; return what happened (main is expected to refuse)."""
     version = Mock(side_effect=version_error) if version_error else Mock(return_value=installed)
     stderr = io.StringIO()
@@ -150,7 +147,7 @@ def refuse(argv, env, fake, installed="2.24.5", version_error=None):
                   blocked=list(finder.names), version=version)
 
 
-def launch(argv, env, fake, installed="2.24.5"):
+def launch(argv, env, fake, installed="3.2.7"):
     """Run main() with every Vibe module mocked (as test_native_flag.run_main does); the launch should go on."""
     modules = {}
     for name in MODULE_NAMES:
@@ -158,7 +155,6 @@ def launch(argv, env, fake, installed="2.24.5"):
         if any(other.startswith(name + ".") for other in MODULE_NAMES):
             module.__path__ = []
         modules[name] = module
-    modules["vibe.core.config.layers.overrides"].OverridesLayer.NAME = "overrides"
     agent_class = modules["vibe.acp.agent"].VibeAcpAgent
     install = Mock()
     run_path = Mock(return_value={"install": install})
@@ -181,43 +177,45 @@ def launch(argv, env, fake, installed="2.24.5"):
 
 class CapabilityProbeTest(unittest.TestCase):
     def test_constants(self):
-        self.assertEqual(vibe_session_model.SUPPORTED_VERSION, "2.24.5")
-        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("2.24.5",))
+        self.assertEqual(vibe_session_model.SUPPORTED_VERSION, "3.2.7")
+        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("3.2.7",))
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
-        self.assertEqual(len(REQUIRED), 24)
+        self.assertEqual(len(REQUIRED), 21)
         self.assertIs(vibe_session_model.import_module, importlib.import_module)
 
     def test_all_present(self):
         fake = build_import()
         self.assertEqual(probe(fake), [])
         self.assertEqual(sorted(set(fake.calls)), sorted(REQUIRED_MODULES))
-        self.assertEqual(len(REQUIRED_MODULES), 13)
+        self.assertEqual(len(REQUIRED_MODULES), 11)
 
     def test_missing_module_lists_its_entries(self):
-        fake = build_import(errors={"vibe.core.types": ImportError("gone")})
-        self.assertEqual(probe(fake), ["vibe.core.types:AvailableTool", "vibe.core.types:LLMMessage"])
+        fake = build_import(errors={"acp.schema": ImportError("gone")})
+        self.assertEqual(probe(fake), [
+            "acp.schema:AgentMessageChunk", "acp.schema:AgentThoughtChunk", "acp.schema:TextContentBlock",
+        ])
 
     def test_missing_modules_keep_required_order(self):
         fake = build_import(errors={
+            "httpx2": ImportError("gone"),
             "acp": ImportError("gone"),
             "acp.schema": ImportError("gone"),
-            "vibe.core.llm.backend.mistral": ImportError("gone"),
         })
         self.assertEqual(probe(fake), [
             "acp:RequestError",
             "acp.schema:AgentMessageChunk",
             "acp.schema:AgentThoughtChunk",
             "acp.schema:TextContentBlock",
-            "acp.schema:SetSessionConfigOptionResponse",
-            "vibe.core.llm.backend.mistral:MistralBackend.complete",
-            "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
+            "httpx2:TransportError",
         ])
 
     def test_missing_attribute(self):
-        fake = build_import(drop=("vibe.core.agent_loop._loop:AgentLoop._update_stats",))
-        self.assertEqual(probe(fake), ["vibe.core.agent_loop._loop:AgentLoop._update_stats"])
+        fake = build_import(drop=(
+            "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",))
+        self.assertEqual(probe(fake), [
+            "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery"])
 
     def test_missing_class_lists_its_methods(self):
         fake = build_import()
@@ -225,9 +223,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertEqual(probe(fake), [
             "vibe.acp.agent:VibeAcpAgent.ext_method",
             "vibe.acp.agent:VibeAcpAgent.prompt",
-            "vibe.acp.agent:VibeAcpAgent.set_config_option",
             "vibe.acp.agent:VibeAcpAgent._get_session",
-            "vibe.acp.agent:VibeAcpAgent._config_options",
         ])
 
     def test_missing_attributes_in_two_modules(self):
@@ -239,15 +235,15 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertEqual(probe(fake), [
             "vibe.acp.agent:VibeAcpAgent.ext_method",
             "vibe.acp.agent:VibeAcpAgent.prompt",
-            "vibe.acp.agent:VibeAcpAgent.set_config_option",
             "vibe.acp.agent:VibeAcpAgent._get_session",
-            "vibe.acp.agent:VibeAcpAgent._config_options",
         ])
 
     def test_attribute_lookup_error_counts_and_never_escapes(self):
         fake = build_import()
-        fake.modules["vibe.core.types"] = RaisingAttributes()
-        self.assertEqual(probe(fake), ["vibe.core.types:AvailableTool", "vibe.core.types:LLMMessage"])
+        fake.modules["acp.schema"] = RaisingAttributes()
+        self.assertEqual(probe(fake), [
+            "acp.schema:AgentMessageChunk", "acp.schema:AgentThoughtChunk", "acp.schema:TextContentBlock",
+        ])
 
     def test_unvalidated_version_refused_without_import(self):
         extras = ({}, {ALLOW: "0"}, {ALLOW: "true"}, {ALLOW: "yes"}, {ALLOW: " 1"}, {ALLOW: ""})
@@ -256,9 +252,9 @@ class CapabilityProbeTest(unittest.TestCase):
                 with self.subTest(extra=extra, argv=argv):
                     env = {**START_ENV, **extra}
                     fake = build_import()
-                    run = refuse(argv, env, fake, installed="3.2.7")
+                    run = refuse(argv, env, fake, installed="2.24.5")
                     self.assertIsInstance(run.error, SystemExit)
-                    self.assertEqual(str(run.error), REFUSED_327)
+                    self.assertEqual(str(run.error), REFUSED_2245)
                     self.assertEqual(fake.calls, [])
                     self.assertEqual(run.blocked, [])
                     self.assertEqual(run.env, env)
@@ -267,14 +263,14 @@ class CapabilityProbeTest(unittest.TestCase):
                     run.version.assert_called_once_with("mistral-vibe")
 
     def test_near_versions_refused(self):
-        for installed in ("2.24.6", "2.24.50", "2.24.5.post1", "2.24", "2.24.5 ", "v2.24.5", "2.24.4"):
+        for installed in ("3.2.6", "3.2.70", "3.2.7.post1", "3.2", "3.2.7 ", "v3.2.7", "3.2.8"):
             with self.subTest(installed=installed):
                 fake = build_import()
                 run = refuse(["--hermes-native"], dict(START_ENV), fake, installed=installed)
                 self.assertEqual(
                     str(run.error),
-                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 2.24.5). "
-                    "Install 2.24.5, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.",
+                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 3.2.7). "
+                    "Install 3.2.7, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.",
                 )
                 self.assertEqual(fake.calls, [])
                 self.assertEqual(run.blocked, [])
@@ -282,9 +278,9 @@ class CapabilityProbeTest(unittest.TestCase):
 
     def test_unvalidated_allowed_when_complete(self):
         fake = build_import()
-        run = launch(["--hermes-native"], {**START_ENV, ALLOW: "1"}, fake, installed="3.2.7")
+        run = launch(["--hermes-native"], {**START_ENV, ALLOW: "1"}, fake, installed="2.24.5")
         self.assertIsNone(run.error)
-        self.assertEqual(run.stderr, WARNING_327 + "\n")
+        self.assertEqual(run.stderr, WARNING_2245 + "\n")
         self.assertEqual(sorted(set(fake.calls)), sorted(REQUIRED_MODULES))
         run.install.assert_called_once_with(run.agent_class)
         run.vibe_main.assert_called_once_with()
@@ -316,12 +312,14 @@ class CapabilityProbeTest(unittest.TestCase):
     def test_validated_but_missing_symbol_refused(self):
         for argv in (["--hermes-native"], []):
             with self.subTest(argv=argv):
-                fake = build_import(drop=("vibe.core.agent_loop._loop:AgentLoop._update_stats",))
+                fake = build_import(drop=(
+                    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",))
                 run = refuse(argv, dict(START_ENV), fake)
                 self.assertEqual(
                     str(run.error),
-                    "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
-                    "vibe.core.agent_loop._loop:AgentLoop._update_stats (validated: 2.24.5).",
+                    "Mistral Vibe 3.2.7 lacks internals this plugin needs: "
+                    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery "
+                    "(validated: 3.2.7).",
                 )
                 self.assertEqual(run.blocked, [])
                 self.assertEqual(run.env, START_ENV)
@@ -329,13 +327,14 @@ class CapabilityProbeTest(unittest.TestCase):
                 self.assertEqual(run.stderr, "")
 
     def test_unvalidated_allowed_but_incomplete_refused(self):
-        fake = build_import(errors={"vibe.core.types": ImportError("gone")})
+        fake = build_import(errors={"acp.schema": ImportError("gone")})
         env = {**START_ENV, ALLOW: "1"}
-        run = refuse(["--hermes-native"], env, fake, installed="3.2.7")
+        run = refuse(["--hermes-native"], env, fake, installed="2.24.5")
         self.assertEqual(
             str(run.error),
-            "Mistral Vibe 3.2.7 lacks internals this plugin needs: "
-            "vibe.core.types:AvailableTool, vibe.core.types:LLMMessage (validated: 2.24.5).",
+            "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
+            "acp.schema:AgentMessageChunk, acp.schema:AgentThoughtChunk, acp.schema:TextContentBlock "
+            "(validated: 3.2.7).",
         )
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.blocked, [])
@@ -348,7 +347,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertTrue(str(run.error).startswith("Mistral Vibe is not installed for this Python"))
         self.assertEqual(
             str(run.error),
-            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 2.24.5.",
+            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.7.",
         )
         self.assertEqual(fake.calls, [])
         self.assertEqual(run.blocked, [])

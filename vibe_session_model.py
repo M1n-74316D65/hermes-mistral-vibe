@@ -1,4 +1,4 @@
-"""Version-scoped Vibe launcher: capability probe, temporary model selection and opt-in Hermes inference."""
+"""Version-scoped Vibe launcher: capability probe, environment allowlist and opt-in Hermes inference."""
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 import os
@@ -7,7 +7,7 @@ import runpy
 import sys
 
 
-SUPPORTED_VERSION = "2.24.5"
+SUPPORTED_VERSION = "3.2.7"
 VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
 # Every Vibe internal this launcher and vibe_native_completion.py patch or call, as "<module>:<attribute path>".
 # doctor.py reads this list too.
@@ -16,35 +16,34 @@ REQUIRED_SYMBOLS = (
     "acp.schema:AgentMessageChunk",
     "acp.schema:AgentThoughtChunk",
     "acp.schema:TextContentBlock",
-    "acp.schema:SetSessionConfigOptionResponse",
     "vibe.acp.entrypoint:main",
     "vibe.acp.agent:VibeAcpAgent.ext_method",
     "vibe.acp.agent:VibeAcpAgent.prompt",
-    "vibe.acp.agent:VibeAcpAgent.set_config_option",
     "vibe.acp.agent:VibeAcpAgent._get_session",
-    "vibe.acp.agent:VibeAcpAgent._config_options",
     "vibe.acp.exceptions:InvalidRequestError",
-    "vibe.app_server._legacy_session_runtime:LegacySessionRuntimeController._open_runtime",
-    "vibe.app_server.protocol:ConfigWriteOpWire",
-    "vibe.core.config:DEFAULT_MISTRAL_API_ENV_KEY",
-    "vibe.core.config.layers.overrides:OverridesLayer.NAME",
-    "vibe.core.tools.mcp.registry:MCPRegistry.get_tools_async",
-    "vibe.core.types:AvailableTool",
-    "vibe.core.types:LLMMessage",
-    "vibe.core.agent_loop._loop:AgentLoop._build_backend_metadata",
-    "vibe.core.agent_loop._loop:AgentLoop._get_extra_headers",
-    "vibe.core.agent_loop._loop:AgentLoop._update_stats",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter.__init__",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",
+    "mistralai_vibe_local_harness.vibe:ProviderAuthRequired",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral:execute_mistral_completion",
+    "mistralai_vibe_local_harness.protocol:RustMessage",
+    "mistralai_vibe_local_harness.protocol:RustToolDefinition",
+    "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustReasoningPart",
+    "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
+    "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
+    "mistralai.client.errors:MistralError",
+    "httpx2:TransportError",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 # The only inherited variables the Vibe process keeps: main() drops every other one before Vibe starts, so other
 # providers' keys, Hermes' own variables and VIBE_* overrides never reach Vibe; proxy and certificate settings do.
+# VIBE_CLI_OIDC_FLOW passes unchanged: it picks Vibe's sign-in flow (`device` shows a code), and Vibe refuses any value
+# other than auto, browser and device.
 ENV_ALLOWLIST = frozenset({
     "HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR",
-    "VIBE_HOME", "VIBE_TEST_DISABLE_KEYRING", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
+    "VIBE_HOME", "VIBE_TEST_DISABLE_KEYRING", "VIBE_CLI_OIDC_FLOW", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
 })
 ENV_ALLOWED_PREFIXES = ("LC_",)
 _NOT_IMPORTED = object()
@@ -79,27 +78,6 @@ def probe_symbols():
 
 def _validated():
     return ", ".join(VALIDATED_VERSIONS)
-
-
-def session_model_setter(original, operation, response, invalid_request, layer):
-    async def set_config_option(self, config_id, session_id, value, **kwargs):
-        if config_id != "model":
-            return await original(self, config_id, session_id, value, **kwargs)
-        session = self._get_session(session_id)
-        config = session.app_server.resources.config
-        if not isinstance(value, str) or not any(m.alias == value for m in config.current.models):
-            raise invalid_request(f"Unsupported model {value!r}")
-        if config.current.active_model.alias != value:
-            result = await config.write(
-                [operation(op="set", path="/active_model", value=value, target_layer=layer)],
-                reason="ACP session model selection",
-                reload_runtime=True,
-            )
-            if result.rejected or result.failures or config.current.active_model.alias != value:
-                raise invalid_request(f"Could not select session model {value!r}")
-        return response(config_options=self._config_options(session))
-
-    return set_config_option
 
 
 def main():
@@ -149,24 +127,17 @@ def main():
     os.environ["VIBE_ENABLE_CONNECTORS"] = "false"
     os.environ["VIBE_DEFAULT_AGENT"] = "ask"
     os.environ["VIBE_DISABLED_TOOLS"] = '["*"]'
+    # Vibe keeps its sign-in tokens in files of VIBE_HOME (0600), never in the system keychain.
+    os.environ["VIBE_TOKEN_STORE"] = "file"
+    os.environ["VIBE_TEST_DISABLE_KEYRING"] = "1"
     from vibe.acp.entrypoint import main as vibe_main
 
-    if not any(flag in sys.argv[1:] for flag in ("--setup", "--help", "-h", "--version", "-v")):
-        from acp.schema import SetSessionConfigOptionResponse
+    # Vibe 3.2.7 keeps a model choice to the session: no setter is patched in either mode.
+    if hermes_native and not any(flag in sys.argv[1:] for flag in INFO_FLAGS):
         from vibe.acp.agent import VibeAcpAgent
-        from vibe.acp.exceptions import InvalidRequestError
-        from vibe.app_server.protocol import ConfigWriteOpWire
-        from vibe.core.config.layers.overrides import OverridesLayer
 
-        # Both modes: Vibe's own setter would write the chosen model into the
-        # user's Vibe config file; this one keeps the choice to the session.
-        VibeAcpAgent.set_config_option = session_model_setter(
-            VibeAcpAgent.set_config_option, ConfigWriteOpWire,
-            SetSessionConfigOptionResponse, InvalidRequestError, OverridesLayer.NAME,
-        )
-        if hermes_native:
-            install = runpy.run_path(str(Path(__file__).with_name("vibe_native_completion.py")))["install"]
-            install(VibeAcpAgent)
+        install = runpy.run_path(str(Path(__file__).with_name("vibe_native_completion.py")))["install"]
+        install(VibeAcpAgent)
     vibe_main()
 
 

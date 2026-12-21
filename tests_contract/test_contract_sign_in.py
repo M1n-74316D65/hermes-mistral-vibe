@@ -1,4 +1,4 @@
-"""r7: --sign-in and the environment allowlist on the real launcher and Vibe 2.24.5 against the fake (brief
+"""r7: --sign-in and the environment allowlist on the real launcher and Vibe 3.2.7 against the fake (brief
 criteria 2 and 4 to 11, tests V10 to V12, and the fake's sign-in routes)."""
 import datetime
 import http.client
@@ -26,6 +26,8 @@ PYTHON_PREFIX = "OK   vibe-python: "
 SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
 SIGN_IN_REQUESTS = [("POST", "/vibe/sign-in"), ("GET", "/vibe/sign-in/p1/status"), ("GET", "/vibe/sign-in/p1/status"),
                     ("POST", "/vibe/sign-in/p1/exchange")]
+# Vibe 3.2.7 ends a completed legacy browser sign-in with one more request (measured).
+SIGN_IN_REQUESTS_COMPLETED = [*SIGN_IN_REQUESTS, ("GET", "/api/vibe/whoami")]
 EXPIRES_LINE = re.compile(r"INFO sign-in-expires: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?)Z")
 EXPIRES_AT = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?)Z")
 MARKERS = {"OPENAI_API_KEY": OTHER, "ANTHROPIC_API_KEY": OTHER, "MISTRAL_HERMES_API_KEY": OTHER,
@@ -43,6 +45,11 @@ api_key_env_var = "MISTRAL_API_KEY"
 backend = "mistral"
 browser_auth_base_url = "{base}"
 browser_auth_api_base_url = "{base}"
+
+[[models]]
+name = "devstral-small-latest"
+provider = "mistral"
+alias = "devstral-small"
 """
 
 
@@ -88,7 +95,7 @@ class SignInContractCase(VibeContractCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} (UV_TOOL_DIR)")
         self.assertTrue(lines[1].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[1][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
-        self.assertEqual(lines[2:5], ["OK   vibe-version: 2.24.5 (validated)", "OK   internals: 24 of 24 present",
+        self.assertEqual(lines[2:5], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 21 of 21 present",
                                       f"INFO sign-in-url: {self.fake.base_url}/vibe/sign-in/p1?challenge=abc"])
         match = EXPIRES_LINE.fullmatch(lines[5])
         self.assertIsNotNone(match)
@@ -149,7 +156,7 @@ class ContractSignInTest(SignInContractCase):
         text = env_file.read_text(encoding="utf-8")
         self.assertIn(KEY, text)
         self.assertEqual(len(text.splitlines()), 1)
-        self.assertEqual(self.routes(), SIGN_IN_REQUESTS)
+        self.assertEqual(self.routes(), SIGN_IN_REQUESTS_COMPLETED)
         recorded = self.fake.snapshot()
         self.assertEqual(sorted(recorded[0]["json"]), ["code_challenge", "code_challenge_method"])
         self.assertEqual(sorted(recorded[3]["json"]), ["code_verifier", "exchange_token"])
@@ -173,7 +180,7 @@ class ContractSignInTest(SignInContractCase):
         text = (self.vibe_home / ".env").read_text(encoding="utf-8")
         self.assertIn(KEY, text)
         self.assertNotIn(OTHER, text)
-        self.assertEqual(self.routes(), SIGN_IN_REQUESTS)
+        self.assertEqual(self.routes(), SIGN_IN_REQUESTS_COMPLETED)
         self.assertNotIn(OTHER, json.dumps(self.fake.snapshot()))
 
     def test_markers_do_not_change_vibe(self):
@@ -181,12 +188,12 @@ class ContractSignInTest(SignInContractCase):
         answer = self.open_session_with(["--hermes-native"], extra)
         option = self.model_option(answer)
         self.assertIn("devstral-small", [item.get("value") for item in option["options"]])
-        self.assertEqual(option["currentValue"], "mistral-medium-3.5")
+        self.assertEqual(option["currentValue"], "mistral-large-4-0")
         answer, _, _ = self.complete(False)
-        self.assertEqual(answer["result"]["model"], "mistral-medium-3.5")
+        self.assertEqual(answer["result"]["model"], "mistral-large-4-0")
         posts = self.fake.completion_posts()
         self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["json"]["model"], "mistral-vibe-cli-latest")
+        self.assertEqual(posts[0]["json"]["model"], "mistral-large-4-0")
         self.wait_for_managed_config()
         self.assertNotIn(OTHER, json.dumps(self.fake.snapshot()))
 
@@ -195,7 +202,7 @@ class ContractSignInTest(SignInContractCase):
         answer = self.open_session_with([], extra)
         option = self.model_option(answer)
         self.assertIn("devstral-small", [item.get("value") for item in option["options"]])
-        self.assertEqual(option["currentValue"], "mistral-medium-3.5")
+        self.assertEqual(option["currentValue"], "mistral-large-4-0")
         self.wait_for_managed_config()
         self.assertNotIn(OTHER, json.dumps(self.fake.snapshot()))
 

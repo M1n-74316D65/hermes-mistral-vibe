@@ -1,4 +1,4 @@
-"""r6: the Vibe side of the affinity and the call type on the real Vibe 2.24.5 wheel (brief criteria 3 to 5)."""
+"""r6: the Vibe side of the affinity and the call type on the real Vibe 3.2.7 wheel (brief criteria N5 to N7)."""
 import asyncio
 import importlib
 import json
@@ -6,12 +6,14 @@ import os
 import shutil
 import tempfile
 import unittest
+import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
+KEY = "KEYMARK-not-a-real-provider-key"
+TOKEN = "KEYMARK-snapshot-token"
+HEADER_MARK = "KEYMARK-header-workspace"
 CONV_1 = "f3f3c3b210c1a3e18787d9afa5b9ec7d11030debfd046f95b1c2a9ef10a29cac"
-UA = "mistral-client-python/Mistral-Vibe/2.24.5"
-TODAY = {"user-agent": UA, "x-affinity": "s1", "x-extra": "kept"}
 INVALID = [CONV_1.upper(), "a" * 63, "a" * 65, "x\ny", CONV_1 + "\n", CONV_1 + "\r\nx-injected: 1", "\u00e9" * 64,
            "conv-1", 42, None, True, [CONV_1], {"value": CONV_1}]
 USER_LAST = [{"role": "user", "content": "hi"}]
@@ -22,20 +24,28 @@ TOOL_LAST = [{"role": "user", "content": "Read a.txt."},
 
 
 def setUpModule():
-    global VNC, Controller, Registry, InvalidRequestError, LLMChunk, LLMMessage, LLMUsage
+    global VNC, VibeAcpAgent, InvalidRequestError, ACP, Adapter, HARNESS_MODULE, HARNESS_VIBE
+    global RUNTIME_CONFIG, CREDENTIALS, PROTOCOL, LocalRuntimeAdapterConfig, LocalModelRoute
     home = tempfile.mkdtemp()
     unittest.addModuleCleanup(shutil.rmtree, home, True)
     os.environ["VIBE_HOME"] = home
     os.environ["VIBE_TEST_DISABLE_KEYRING"] = "1"
     VNC = importlib.import_module("vibe_native_completion")
-    Controller = importlib.import_module(
-        "vibe.app_server._legacy_session_runtime").LegacySessionRuntimeController
-    Registry = importlib.import_module("vibe.core.tools.mcp.registry").MCPRegistry
+    VibeAcpAgent = importlib.import_module("vibe.acp.agent").VibeAcpAgent
     InvalidRequestError = importlib.import_module("vibe.acp.exceptions").InvalidRequestError
-    types = importlib.import_module("vibe.core.types")
-    LLMChunk = types.LLMChunk
-    LLMMessage = types.LLMMessage
-    LLMUsage = types.LLMUsage
+    ACP = importlib.import_module("acp")
+    Adapter = importlib.import_module(
+        "vibe.app_server._unified_harness_backend_adapter").UnifiedHarnessBackendAdapter
+    HARNESS_MODULE = importlib.import_module("mistralai_vibe_local_harness.vibe.adapters.mistral")
+    HARNESS_VIBE = importlib.import_module("mistralai_vibe_local_harness.vibe")
+    RUNTIME_CONFIG = importlib.import_module("mistralai_vibe_local_harness.vibe._runtime_config")
+    CREDENTIALS = importlib.import_module("mistralai_vibe_local_harness.vibe._credentials")
+    PROTOCOL = importlib.import_module("mistralai_vibe_local_harness.protocol")
+    LocalRuntimeAdapterConfig = RUNTIME_CONFIG.LocalRuntimeAdapterConfig
+    LocalModelRoute = getattr(RUNTIME_CONFIG, "LocalModelRoute", None)
+    if LocalModelRoute is None:
+        # The route class may be re-exported by the harness package instead of living beside the config.
+        LocalModelRoute = HARNESS_VIBE.LocalModelRoute
 
 
 def no_timeout(delay):
@@ -54,181 +64,207 @@ def no_timeout(delay):
     return Ctx()
 
 
-class FakeBackend:
-    """Records every request; answers "done" (one chunk, or two streamed chunks)."""
-
-    def __init__(self):
-        self.requests = []
-
-    async def complete(self, **request):
-        self.requests.append(request)
-        return LLMChunk(message=LLMMessage(role="assistant", content="done"),
-                        usage=LLMUsage(prompt_tokens=1, completion_tokens=1))
-
-    def complete_streaming(self, **request):
-        self.requests.append(request)
-
-        async def generate():
-            yield LLMChunk(message=LLMMessage(role="assistant", content="do"))
-            yield LLMChunk(message=LLMMessage(role="assistant", content="ne"),
-                           usage=LLMUsage(prompt_tokens=1, completion_tokens=1))
-
-        return generate()
+def stub_init(self, session_id, config):
+    """Stands for UnifiedHarnessBackendAdapter.__init__: sets only what the extension reads."""
+    self._session = SimpleNamespace(session_id=session_id)
+    self._adapter_config = config
 
 
-class FakeLoop:
-    """The r1 FakeLoop, recording the call type; its header dict is the one object Vibe would hand out."""
+class CredentialsStub:
+    """config.credentials: resolve() hands out the next item (the last one repeated); reject() records."""
 
-    def __init__(self):
-        self.session_id = "s1"
-        self.backend = FakeBackend()
-        self.config = SimpleNamespace(
-            get_active_model=lambda: SimpleNamespace(alias="m", temperature=0.2),
-            get_provider_for_model=lambda model: SimpleNamespace(
-                name="mistral", api_key_env_var="MISTRAL_API_KEY"),
-        )
-        self.kinds = []
-        self.headers = dict(TODAY)
+    def __init__(self, items):
+        self.items = list(items)
+        self.position = 0
+        self.calls = 0
+        self.rejections = []
 
-    def _build_backend_metadata(self, kind):
-        self.kinds.append(kind)
-        return SimpleNamespace(model_dump=lambda **kw: {"session_id": "s1", "call_type": kind})
+    async def resolve(self):
+        self.calls += 1
+        item = self.items[min(self.position, len(self.items) - 1)]
+        self.position += 1
+        return item
 
-    def _get_extra_headers(self, provider):
-        return self.headers
-
-    def _update_stats(self, **kw):
-        pass
+    async def reject(self, *, observed_revision, reason):
+        self.rejections.append({"observed_revision": observed_revision, "reason": reason})
 
 
 class VibeAffinityTest(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(setattr, Controller, "_open_runtime", Controller._open_runtime)
-        self.addCleanup(setattr, Registry, "get_tools_async", Registry.get_tools_async)
-        self.loop = FakeLoop()
-        self.agent = self.install_agent()
+        self.calls = []
+        self.deltas = []
+        self.answers = []
+        self.message_ids = []
+        self.metadata_calls = []
+        self.addCleanup(setattr, Adapter, "_start_mcp_discovery", Adapter._start_mcp_discovery)
+        init_patcher = patch.object(Adapter, "__init__", stub_init)
+        init_patcher.start()
+        self.addCleanup(init_patcher.stop)
+        # Started before install so the import inside install() sees the recorder.
+        completion_patcher = patch.object(HARNESS_MODULE, "execute_mistral_completion", self.recorder)
+        completion_patcher.start()
+        self.addCleanup(completion_patcher.stop)
 
-    def install_agent(self):
-        """Install the extension on a fresh fake agent class whose session runtime is self.loop."""
-        loop = self.loop
+        class Agent(VibeAcpAgent):
+            pass
 
-        async def fake_open(controller, *args, **kwargs):
-            return SimpleNamespace(agent_loop=loop)
-
-        Controller._open_runtime = fake_open
+        VNC.install(Agent)
+        self.agent = Agent.__new__(Agent)
+        self.agent.sessions = {"s1": SimpleNamespace(id="s1")}
+        updates = []
 
         class FakeClient:
-            async def session_update(self, **kw):
-                pass
+            async def session_update(self, **kwargs):
+                updates.append(kwargs)
 
-        class FakeAgent:
-            def __init__(self):
-                self.client = FakeClient()
+        self.agent.client = FakeClient()
+        self.credentials = CredentialsStub([CREDENTIALS.ProviderCredentialSnapshot(
+            token=TOKEN,
+            headers={"Authorization": "Bearer " + TOKEN, "x-external-workspace-id": HEADER_MARK},
+            revision="rev1",
+        )])
 
-            def _get_session(self, session_id):
-                return SimpleNamespace(id="s1")
+        def completion_metadata(purpose, count):
+            self.metadata_calls.append((purpose, count))
+            return {"purpose": purpose, "count": str(count)}
 
-        VNC.install(FakeAgent)
-        asyncio.run(Controller._open_runtime(None))
-        return FakeAgent()
+        self.config = LocalRuntimeAdapterConfig(
+            credentials=self.credentials,
+            active_model=LocalModelRoute(model="wire-model-1"),
+            active_model_alias="offered-1",
+            affinity_id=lambda: "s1",
+            completion_metadata=completion_metadata,
+            retry_max_elapsed_time_s=300.0,
+        )
+        self.adapter = Adapter("s1", self.config)  # install()'s __init__ wrapper registers it under "s1"
 
-    def call(self, messages=USER_LAST, **params):
+    async def recorder(self, messages, tools, config, credential, route, *, stream=True, metadata=None,
+                       on_retry=None, on_delta=None, malformed=None):
+        """Stands for execute_mistral_completion: records the call, replays self.deltas, returns the next answer."""
+        self.calls.append({"messages": messages, "tools": tools, "config": config, "credential": credential,
+                           "route": route, "stream": stream, "metadata": metadata, "on_retry": on_retry,
+                           "on_delta": on_delta, "malformed": malformed})
+        if on_delta is not None:
+            for delta in self.deltas:
+                await on_delta(delta)
+        if self.answers:
+            answer = self.answers.pop(0)
+        else:
+            answer = PROTOCOL.RustCompletionResult(
+                parts=[PROTOCOL.RustTextContentBlock(text="done")],
+                finish_reason="stop",
+                usage=PROTOCOL.RustTokenUsage(input_tokens=5, output_tokens=2, total_tokens=7,
+                                              cached_input_tokens=1),
+            )
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def call(self, **params):
         with patch.object(VNC, "_timeout", no_timeout):
             return asyncio.run(self.agent.ext_method("hermes/v1/complete", {
                 "sessionId": "s1",
-                "messages": messages,
+                "messages": USER_LAST,
                 **params,
             }))
 
-    def last(self):
-        return self.loop.backend.requests[-1]
-
-    def assert_message_id(self):
-        message_id = self.last()["metadata"]["message_id"]
+    def check_message_id(self):
+        """The newest call's message_id is a fresh uuid4 string, different from the previous call's."""
+        message_id = self.calls[-1]["metadata"]["message_id"]
         self.assertIsInstance(message_id, str)
-        self.assertEqual(len(message_id), 36)
+        self.assertEqual(uuid.UUID(message_id).version, 4)
+        if self.message_ids:
+            self.assertNotEqual(message_id, self.message_ids[-1])
+        self.message_ids.append(message_id)
 
     def test_header_and_call_type_reach_the_backend(self):
+        self.assertEqual(len(INVALID), 13)
+        cases = [(f"invalid affinity {index}", {"affinity": value}) for index, value in enumerate(INVALID)]
+        cases.append(("no affinity key", {}))
+        self.assertEqual(len(cases), 14)
         for stream in (False, True):
             with self.subTest(stream=stream, case="valid affinity"):
-                before = len(self.loop.kinds)
+                before = len(self.calls)
                 result = self.call(stream=stream, affinity=CONV_1)
-                self.assertEqual(len(self.loop.kinds), before + 1)
+                self.assertEqual(len(self.calls), before + 1)
                 self.assertEqual(result["message"], {"content": "done"})
-                self.assertEqual(self.last()["extra_headers"],
-                                 {"user-agent": UA, "x-affinity": CONV_1, "x-extra": "kept"})
-                self.assertIsNot(self.last()["extra_headers"], self.loop.headers)
-                self.assertEqual(self.loop.headers, TODAY)
-                self.assertNotIn(CONV_1, json.dumps(self.last()["metadata"]))
-                self.assert_message_id()
+                recorded = self.calls[-1]
+                self.assertIs(recorded["stream"], stream)
+                config = recorded["config"]
+                self.assertIsNot(config, self.config)
+                self.assertEqual(config.affinity_id(), CONV_1)
+                self.assertEqual(config.request_headers()["x-affinity"], CONV_1)
+                self.assertIs(self.adapter._adapter_config, self.config)
+                self.assertEqual(self.config.affinity_id(), "s1")
+                metadata = recorded["metadata"]
+                self.assertNotIn(CONV_1, json.dumps(metadata))
+                self.assertEqual(sorted(metadata), ["count", "message_id", "purpose"])
+                self.assertEqual(metadata["purpose"], "agent")
+                self.assertEqual(metadata["count"], "0")
+                answer_text = json.dumps(result)
+                self.assertNotIn(KEY, answer_text)
+                self.assertNotIn(TOKEN, answer_text)
+                self.check_message_id()
 
-            cases = [(f"invalid affinity {index}", {"affinity": value})
-                     for index, value in enumerate(INVALID)]
-            cases.append(("no affinity key", {}))
             for label, extra in cases:
                 with self.subTest(stream=stream, case=label):
-                    before = len(self.loop.kinds)
-                    result = self.call(stream=stream, **extra)
-                    self.assertEqual(len(self.loop.kinds), before + 1)
-                    self.assertEqual(result["message"], {"content": "done"})
-                    self.assertEqual(self.last()["extra_headers"], TODAY)
-                    self.assertEqual(self.loop.headers, TODAY)
-                    self.assert_message_id()
+                    before = len(self.calls)
+                    self.call(stream=stream, **extra)
+                    self.assertEqual(len(self.calls), before + 1)
+                    config = self.calls[-1]["config"]
+                    self.assertEqual(config.request_headers()["x-affinity"], "s1")
+                    self.assertIs(self.adapter._adapter_config, self.config)
+                    self.assertEqual(self.config.affinity_id(), "s1")
+                    self.check_message_id()
 
             with self.subTest(stream=stream, case="tool result last"):
-                before = len(self.loop.kinds)
+                before = len(self.calls)
                 self.call(stream=stream, messages=TOOL_LAST)
-                self.assertEqual(len(self.loop.kinds), before + 1)
-                self.assertEqual(self.loop.kinds[-1], "secondary_call")
-                self.assertEqual(self.last()["metadata"]["call_type"], "secondary_call")
-                self.assert_message_id()
+                self.assertEqual(len(self.calls), before + 1)
+                self.assertEqual(self.calls[-1]["metadata"]["count"], "1")
+                self.check_message_id()
 
             with self.subTest(stream=stream, case="user message last"):
-                before = len(self.loop.kinds)
+                before = len(self.calls)
                 self.call(stream=stream)
-                self.assertEqual(len(self.loop.kinds), before + 1)
-                self.assertEqual(self.loop.kinds[-1], "main_call")
-                self.assertEqual(self.last()["metadata"]["call_type"], "main_call")
-                self.assert_message_id()
+                self.assertEqual(len(self.calls), before + 1)
+                self.assertEqual(self.calls[-1]["metadata"]["count"], "0")
+                self.check_message_id()
 
             with self.subTest(stream=stream, case="tool result last with affinity"):
-                before = len(self.loop.kinds)
+                before = len(self.calls)
                 self.call(stream=stream, messages=TOOL_LAST, affinity=CONV_1)
-                self.assertEqual(len(self.loop.kinds), before + 1)
-                self.assertEqual(self.loop.kinds[-1], "secondary_call")
-                self.assertEqual(self.last()["metadata"]["call_type"], "secondary_call")
-                self.assertEqual(self.last()["extra_headers"],
-                                 {"user-agent": UA, "x-affinity": CONV_1, "x-extra": "kept"})
-                self.assert_message_id()
+                self.assertEqual(len(self.calls), before + 1)
+                recorded = self.calls[-1]
+                self.assertEqual(recorded["metadata"]["count"], "1")
+                self.assertEqual(recorded["config"].request_headers()["x-affinity"], CONV_1)
+                self.check_message_id()
 
     def test_validation_errors_build_no_metadata(self):
         cases = [
-            ("content not a string", {"messages": [{"role": "user", "content": 5}]}),
-            ("message without role", {"messages": [{"content": "x"}]}),
-            ("unsupported tool choice", {"messages": TOOL_LAST, "toolChoice": "sometimes"}),
+            ("content not a string", {"messages": [{"role": "user", "content": 5}]}, False),
+            ("message without role", {"messages": [{"content": "x"}]}, False),
+            ("unsupported tool choice", {"messages": TOOL_LAST, "toolChoice": "sometimes"}, False),
+            ("no messages key", {"sessionId": "s1", "affinity": CONV_1}, True),
         ]
-        for label, params in cases:
+        self.assertEqual(len(cases), 4)
+        for label, params, direct in cases:
             with self.subTest(case=label):
-                self.loop.kinds.clear()
-                self.loop.backend.requests.clear()
+                calls_before = len(self.calls)
+                metadata_before = len(self.metadata_calls)
+                resolve_before = self.credentials.calls
                 with self.assertRaises(InvalidRequestError) as ctx:
-                    self.call(**params)
+                    if direct:
+                        with patch.object(VNC, "_timeout", no_timeout):
+                            asyncio.run(self.agent.ext_method("hermes/v1/complete", params))
+                    else:
+                        self.call(**params)
                 self.assertIs(type(ctx.exception), InvalidRequestError)
+                self.assertIsInstance(ctx.exception, ACP.RequestError)
                 self.assertEqual(ctx.exception.code, -32602)
-                self.assertEqual(self.loop.kinds, [])
-                self.assertEqual(self.loop.backend.requests, [])
-
-        with self.subTest(case="no messages key"):
-            self.loop.kinds.clear()
-            self.loop.backend.requests.clear()
-            with patch.object(VNC, "_timeout", no_timeout):
-                with self.assertRaises(InvalidRequestError) as ctx:
-                    asyncio.run(self.agent.ext_method(
-                        "hermes/v1/complete", {"sessionId": "s1", "affinity": CONV_1}))
-            self.assertIs(type(ctx.exception), InvalidRequestError)
-            self.assertEqual(ctx.exception.code, -32602)
-            self.assertEqual(self.loop.kinds, [])
-            self.assertEqual(self.loop.backend.requests, [])
+                self.assertEqual(len(self.calls), calls_before)
+                self.assertEqual(len(self.metadata_calls), metadata_before)
+                self.assertEqual(self.credentials.calls, resolve_before)
 
 
 if __name__ == "__main__":

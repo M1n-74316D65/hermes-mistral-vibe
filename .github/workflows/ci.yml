@@ -40,7 +40,7 @@ jobs:
             3.14
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-      - name: Vibe venv (hashed Vibe 2.24.5)
+      - name: Vibe venv (hashed Vibe 3.2.7)
         working-directory: plugin
         run: |
           python3.12 -m venv .venv-vibe
@@ -78,7 +78,7 @@ jobs:
           export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
           mkdir "$HERMES_HOME" "$VIBE_HOME"
           PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest discover -s tests_hermes -p 'test_*.py' -v
-      - name: Contract tests (real Vibe 2.24.5, local fake Mistral server)
+      - name: Contract tests (real Vibe 3.2.7, local fake Mistral server)
         working-directory: plugin
         run: |
           T="$(mktemp -d)"

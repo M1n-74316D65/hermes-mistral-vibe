@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SUPPORTED_VERSION = "2.24.5"
+SUPPORTED_VERSION = "3.2.7"
 VALIDATED_VERSIONS = ("9.9.9",) if os.environ.get("FAKE_MODE") == "unvalidated" else (SUPPORTED_VERSION,)
 REQUIRED_SYMBOLS = ("fake.one:A", "fake.two:B.c", "fake.three:D")
 
@@ -145,8 +145,8 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
-            "OK   vibe-version: 2.24.5 (validated)",
-            "OK   internals: 24 of 24 present",
+            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   internals: 21 of 21 present",
             "OK   sign-in: authenticated (vibe_home_env_file)",
         ])
         self.assertEqual(result.stderr, "")
@@ -160,8 +160,8 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
-            "OK   vibe-version: 2.24.5 (validated)",
-            "OK   internals: 24 of 24 present",
+            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   internals: 21 of 21 present",
             "FAIL sign-in: not authenticated",
         ])
         self.assertEqual(result.stderr, "")
@@ -174,8 +174,8 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
-            "OK   vibe-version: 2.24.5 (validated)",
-            "OK   internals: 24 of 24 present",
+            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   internals: 21 of 21 present",
             "FAIL sign-in: not authenticated",
         ])
         self.assertEqual(result.stderr, "")
@@ -240,7 +240,7 @@ class DoctorFakeAgentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 2.24.5 (validated)",
+            "OK   vibe-version: 3.2.7 (validated)",
             "FAIL internals: missing fake.two:B.c",
             "SKIP sign-in: Vibe is not usable",
         ])
@@ -252,7 +252,7 @@ class DoctorFakeAgentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "FAIL vibe-version: 2.24.5 (validated: 9.9.9)",
+            "FAIL vibe-version: 3.2.7 (validated: 9.9.9)",
             "OK   internals: 3 of 3 present",
             "SKIP sign-in: Vibe is not usable",
         ])
@@ -264,7 +264,7 @@ class DoctorFakeAgentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 2.24.5 (validated)",
+            "OK   vibe-version: 3.2.7 (validated)",
             "OK   internals: 3 of 3 present",
             "OK   sign-in: authenticated (vibe_home_env_file)",
         ])

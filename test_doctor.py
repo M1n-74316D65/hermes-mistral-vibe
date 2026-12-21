@@ -209,21 +209,21 @@ class DoctorFunctionsTest(unittest.TestCase):
         self.assertEqual(self.doctor.check_python(), ("OK", "vibe-python", sys.executable))
 
     def test_check_version(self):
-        version_of = Mock(return_value="2.24.5")
+        version_of = Mock(return_value="3.2.7")
         self.assertEqual(
             self.doctor.check_version(version_of),
-            ("OK", "vibe-version", "2.24.5 (validated)"),
+            ("OK", "vibe-version", "3.2.7 (validated)"),
         )
         version_of.assert_called_once_with("mistral-vibe")
         self.assertEqual(
-            self.doctor.check_version(Mock(return_value="3.2.7")),
-            ("FAIL", "vibe-version", "3.2.7 (validated: 2.24.5)"),
+            self.doctor.check_version(Mock(return_value="2.24.5")),
+            ("FAIL", "vibe-version", "2.24.5 (validated: 3.2.7)"),
         )
-        for near in ("2.24.6", "2.24.50", "2.24.5.post1", "2.24", "2.24.5 "):
+        for near in ("3.2.6", "3.2.70", "3.2.7.post1", "3.2", "3.2.7 "):
             with self.subTest(installed=near):
                 self.assertEqual(
                     self.doctor.check_version(Mock(return_value=near)),
-                    ("FAIL", "vibe-version", f"{near} (validated: 2.24.5)"),
+                    ("FAIL", "vibe-version", f"{near} (validated: 3.2.7)"),
                 )
         self.assertEqual(
             self.doctor.check_version(Mock(side_effect=PackageNotFoundError("mistral-vibe"))),
@@ -234,13 +234,13 @@ class DoctorFunctionsTest(unittest.TestCase):
         probe = Mock(return_value=[])
         self.assertEqual(
             self.doctor.check_internals(probe),
-            ("OK", "internals", "24 of 24 present"),
+            ("OK", "internals", "21 of 21 present"),
         )
         probe.assert_called_once_with()
-        missing = ["vibe.core.types:AvailableTool", "vibe.core.types:LLMMessage"]
+        missing = ["mistralai.client.errors:MistralError", "httpx2:TransportError"]
         self.assertEqual(
             self.doctor.check_internals(Mock(return_value=missing)),
-            ("FAIL", "internals", "missing vibe.core.types:AvailableTool, vibe.core.types:LLMMessage"),
+            ("FAIL", "internals", "missing mistralai.client.errors:MistralError, httpx2:TransportError"),
         )
 
     def test_sign_in_answers(self):
@@ -334,8 +334,8 @@ class DoctorFilesTest(unittest.TestCase):
             "vibe-acp-local --doctor",
             "check uv-tool-dir:",
             "vibe-python",
-            "OK   vibe-version: 2.24.5 (validated)",
-            "OK   internals: 24 of 24 present",
+            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   internals: 21 of 21 present",
             "OK   sign-in: authenticated",
             "FAIL",
             "SKIP",
@@ -344,9 +344,9 @@ class DoctorFilesTest(unittest.TestCase):
                 self.assertIn(needle, diagnose)
         install = section("## Install")
         for needle in (
-            "2.24.5",
+            "3.2.7",
             "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
-            "uv tool install mistral-vibe==2.24.5",
+            "uv tool install mistral-vibe==3.2.7",
             "enable_update_checks = false",
         ):
             with self.subTest(section="Install", needle=needle):

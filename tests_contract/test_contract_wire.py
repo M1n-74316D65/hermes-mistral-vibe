@@ -1,6 +1,6 @@
-"""Contract tests: the real launcher and the real Vibe 2.24.5 wheel against a local fake Mistral server.
+"""Contract tests: the real launcher and the real Vibe 3.2.7 wheel against a local fake Mistral server.
 
-They run under the Python that has mistral-vibe 2.24.5 installed (the contract gate); the launcher finds that
+They run under the Python that has mistral-vibe 3.2.7 installed (the contract gate); the launcher finds that
 Python through UV_TOOL_DIR. Every Vibe URL points at the fake on 127.0.0.1, the key is a test marker, and HOME and
 VIBE_HOME are temporary folders. One fake server and one Vibe process per test.
 """
@@ -21,15 +21,16 @@ import fake_mistral
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "KEYMARK-not-a-real-provider-key"
-USER_AGENT = "mistral-client-python/Mistral-Vibe/2.24.5"
+USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.7"
 OK_RESULT = {
     "message": {"content": "OK"},
-    "model": "mistral-medium-3.5",
+    "model": "mistral-large-4-0",
     "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cached_tokens": 0},
     "finishReason": "stop",
 }
-BODY_KEYS = ["max_tokens", "messages", "metadata", "model", "reasoning_effort", "stream", "temperature", "tools"]
-RATE_LIMIT_TEXT = "Rate limit exceeded. Please wait a moment before trying again."
+# The body keys of a completion without tools (F9); with tools, `parallel_tool_calls` and `tools` too. No
+# `temperature`: the fake's model, `mistral-large-4-0` (F10), picks its own sampling.
+BODY_KEYS = ["messages", "metadata", "model", "reasoning_effort", "stream"]
 PROMPT_REJECTED = "The Vibe agent loop is disabled: Hermes owns the tool loop"
 IDLE_MESSAGE = "Mistral Vibe sent no completion progress for 1 seconds"
 PROCESS_LIMIT = 60.0
@@ -220,6 +221,8 @@ class ContractWireTest(VibeContractCase):
                 self.assertEqual(calls[0]["function"]["name"], "read_file")
                 self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"path": "a.txt"})
                 self.assertEqual(result["finishReason"], "tool_calls")
+                body = self.fake.completion_posts()[-1]["json"]
+                self.assertEqual(sorted(body), sorted(BODY_KEYS + ["parallel_tool_calls", "tools"]))
                 self.assertEqual(self.updates(notes, "agent_message_chunk"), [])
                 thoughts = [params["update"]["content"]["text"]
                             for params in self.updates(notes, "agent_thought_chunk")]
@@ -234,6 +237,9 @@ class ContractWireTest(VibeContractCase):
         self.assertGreater(len(requests), 0)
         routes = {(entry["method"], entry["path"]) for entry in requests}
         self.assertEqual(routes, {("GET", fake_mistral.MANAGED_CONFIG_PATH),
+                                  ("GET", "/v1/model-catalog?surface=vibe-code"),
+                                  ("GET", "/v1/models"),
+                                  ("GET", "/v1/models/mistral-large-4-0"),
                                   ("POST", fake_mistral.COMPLETIONS_PATH)})
         for entry in requests:
             self.assertEqual(entry["headers"].get("authorization"), f"Bearer {KEY}")
@@ -243,7 +249,7 @@ class ContractWireTest(VibeContractCase):
         self.assertEqual(headers.get("user-agent"), USER_AGENT)
         self.assertTrue(headers.get("x-affinity"))
         self.assertEqual(sorted(body), BODY_KEYS)
-        self.assertEqual(body["model"], "mistral-vibe-cli-latest")
+        self.assertEqual(body["model"], "mistral-large-4-0")
         self.assertIs(body["stream"], False)
         self.assertEqual(body["metadata"]["call_source"], "vibe_code")
 
@@ -261,7 +267,7 @@ class ContractWireTest(VibeContractCase):
         self.assertNotIn("result", answer)
         self.assertEqual(answer["error"]["code"], -32603)
         self.assertEqual(answer["error"]["message"], "Internal error")
-        self.assertEqual(answer["error"]["data"]["details"], RATE_LIMIT_TEXT)
+        self.assertEqual(answer["error"]["data"]["details"], "Mistral API error")
         self.assertLess(seconds, 20)
         posts = self.fake.completion_posts()
         self.assertGreater(len(posts), 0)
@@ -292,9 +298,7 @@ class ContractWireTest(VibeContractCase):
                 self.assertNotIn("result", answer)
                 self.assertEqual(answer["error"]["code"], -32603)
                 self.assertEqual(answer["error"]["message"], "Internal error")
-                details = answer["error"]["data"]["details"]
-                self.assertTrue(details.startswith("LLM backend error [mistral]"))
-                self.assertIn("status: N/A", details)
+                self.assertEqual(answer["error"]["data"]["details"], "Network error")
                 self.assertLess(seconds, 20)
         self.assertGreater(len(self.fake.completion_posts()), 0)
 

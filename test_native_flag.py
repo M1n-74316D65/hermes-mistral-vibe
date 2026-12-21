@@ -10,12 +10,14 @@ import vibe_session_model
 
 KEY = "KEYMARK-not-a-real-provider-key"
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
+# Every module of vibe_session_model.REQUIRED_SYMBOLS (brief N2) and its parent packages, mocked by run_main(): the
+# probe in main() then finds every symbol, under both interpreters.
 MODULE_NAMES = (
     "acp", "acp.schema", "vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
-    "vibe.app_server", "vibe.app_server._legacy_session_runtime", "vibe.app_server.protocol", "vibe.core",
-    "vibe.core.config", "vibe.core.config.layers", "vibe.core.config.layers.overrides", "vibe.core.tools",
-    "vibe.core.tools.mcp", "vibe.core.tools.mcp.registry", "vibe.core.types", "vibe.core.agent_loop",
-    "vibe.core.agent_loop._loop", "vibe.core.llm", "vibe.core.llm.backend", "vibe.core.llm.backend.mistral",
+    "vibe.app_server", "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness",
+    "mistralai_vibe_local_harness.vibe", "mistralai_vibe_local_harness.vibe.adapters",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol", "mistralai",
+    "mistralai.client", "mistralai.client.errors", "httpx2",
 )
 START_ENV = {
     "MISTRAL_API_KEY": KEY, "DEBUG_MODE": "1", "VIBE_ENABLE_TELEMETRY": "true",
@@ -24,28 +26,25 @@ START_ENV = {
 SAFE_ENV = {
     "VIBE_ENABLE_TELEMETRY": "false", "VIBE_ENABLE_CONNECTORS": "false",
     "VIBE_DEFAULT_AGENT": "ask", "VIBE_DISABLED_TOOLS": '["*"]',
+    "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
-SETTER_QUALNAME = "session_model_setter.<locals>.set_config_option"
 
 
-def run_main(argv, installed="2.24.5"):
+def run_main(argv, installed="3.2.7"):
     modules = {}
     for name in MODULE_NAMES:
         module = Mock()
         if any(other.startswith(name + ".") for other in MODULE_NAMES):
             module.__path__ = []
         modules[name] = module
-    modules["vibe.core.config.layers.overrides"].OverridesLayer.NAME = "overrides"
     agent_class = modules["vibe.acp.agent"].VibeAcpAgent
     original_setter = agent_class.set_config_option
     install = Mock()
     run_path = Mock(return_value={"install": install})
-    setter = Mock(side_effect=vibe_session_model.session_model_setter)
     error = None
     with patch.dict(sys.modules, modules), \
             patch.dict(os.environ, START_ENV, clear=True), \
             patch.object(vibe_session_model, "version", return_value=installed), \
-            patch.object(vibe_session_model, "session_model_setter", setter), \
             patch("runpy.run_path", run_path), \
             patch.object(sys, "argv", ["vibe-acp", *argv]):
         try:
@@ -53,26 +52,16 @@ def run_main(argv, installed="2.24.5"):
         except SystemExit as exc:
             error = exc
         return NS(error=error, argv=list(sys.argv), env=dict(os.environ), install=install, run_path=run_path,
-                  setter=setter, original_setter=original_setter, agent_class=agent_class,
+                  original_setter=original_setter, agent_class=agent_class,
                   installed_setter=agent_class.set_config_option, modules=modules,
                   vibe_main=modules["vibe.acp.entrypoint"].main)
 
 
 class NativeFlagTest(unittest.TestCase):
-    def assert_setter_installed(self, run):
-        run.setter.assert_called_once_with(
-            run.original_setter,
-            run.modules["vibe.app_server.protocol"].ConfigWriteOpWire,
-            run.modules["acp.schema"].SetSessionConfigOptionResponse,
-            run.modules["vibe.acp.exceptions"].InvalidRequestError,
-            "overrides",
-        )
-        self.assertIsNot(run.installed_setter, run.original_setter)
-        self.assertEqual(run.installed_setter.__qualname__, SETTER_QUALNAME)
-
-    def assert_setter_not_installed(self, run):
-        run.setter.assert_not_called()
+    def assert_setter_untouched(self, run):
+        """Vibe 3.2.7 keeps a model choice to the session (brief F2): the r2 shim is gone, in every mode."""
         self.assertIs(run.installed_setter, run.original_setter)
+        self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
     def test_flag_installs_native_patch(self):
         run = run_main(["--hermes-native"])
@@ -80,7 +69,7 @@ class NativeFlagTest(unittest.TestCase):
         run.install.assert_called_once_with(run.agent_class)
         run.run_path.assert_called_once()
         self.assertEqual(Path(run.run_path.call_args.args[0]).name, "vibe_native_completion.py")
-        self.assert_setter_installed(run)
+        self.assert_setter_untouched(run)
         self.assertEqual(run.env, SAFE_ENV)
         self.assertEqual(run.argv, ["vibe-acp"])
         run.vibe_main.assert_called_once_with()
@@ -89,7 +78,7 @@ class NativeFlagTest(unittest.TestCase):
         run = run_main([])
         self.assertIsNone(run.error)
         run.install.assert_not_called()
-        self.assert_setter_installed(run)
+        self.assert_setter_untouched(run)
         self.assertEqual(run.env, SAFE_ENV)
         self.assertNotIn("MISTRAL_API_KEY", run.env)
         self.assertEqual(run.argv, ["vibe-acp"])
@@ -106,7 +95,7 @@ class NativeFlagTest(unittest.TestCase):
                 self.assertIsNone(run.error)
                 self.assertEqual(run.argv, expected)
                 run.install.assert_called_once_with(run.agent_class)
-                self.assert_setter_installed(run)
+                self.assert_setter_untouched(run)
                 self.assertEqual(run.env, SAFE_ENV)
 
     def test_setup_and_info_flags_install_nothing(self):
@@ -118,19 +107,19 @@ class NativeFlagTest(unittest.TestCase):
                     self.assertIsNone(run.error)
                     run.install.assert_not_called()
                     run.run_path.assert_not_called()
-                    self.assert_setter_not_installed(run)
+                    self.assert_setter_untouched(run)
                     self.assertEqual(run.argv, ["vibe-acp", flag])
                     self.assertEqual(run.env, SAFE_ENV)
                     run.vibe_main.assert_called_once_with()
 
     def test_unsupported_version_fails_closed(self):
-        run = run_main(["--hermes-native"], installed="3.0.0")
+        run = run_main(["--hermes-native"], installed="2.24.5")
         self.assertIsInstance(run.error, SystemExit)
+        self.assertIn("3.2.7", str(run.error))
         self.assertIn("2.24.5", str(run.error))
-        self.assertIn("3.0.0", str(run.error))
         run.install.assert_not_called()
         run.run_path.assert_not_called()
-        self.assert_setter_not_installed(run)
+        self.assert_setter_untouched(run)
         run.vibe_main.assert_not_called()
         self.assertEqual(run.env, START_ENV)
         self.assertEqual(run.argv, ["vibe-acp", "--hermes-native"])
@@ -145,7 +134,8 @@ class NativeFlagTest(unittest.TestCase):
             "`__init__.py`",
             "answers each turn",
             "one place",
-            "disabled",
+            "not validated",
+            "permission request",
             "prompt text",
             "structured tool calls",
             "streaming",

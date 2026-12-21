@@ -1,7 +1,7 @@
-"""r10 contract tests: the models Vibe 2.24.5 offers and the MISTRAL_ACP_VIBE_TOOL_DIR variable, on the real
+"""r10 contract tests: the models Vibe 3.2.7 offers and the MISTRAL_ACP_VIBE_TOOL_DIR variable, on the real
 launcher and the real wheel against the local fake (brief criteria 1, 2 and 6, tests C1 and C2).
 
-They run under the Python that has mistral-vibe 2.24.5 installed (the contract gate). C1 uses the stock contract
+They run under the Python that has mistral-vibe 3.2.7 installed (the contract gate). C1 uses the stock contract
 start (UV_TOOL_DIR); C2 points MISTRAL_ACP_VIBE_TOOL_DIR at the tools folder and UV_TOOL_DIR at an empty one.
 """
 import ast
@@ -24,10 +24,11 @@ KEY = "KEYMARK-not-a-real-provider-key"
 VAR = "MISTRAL_ACP_VIBE_TOOL_DIR"
 PYTHON_PREFIX = "OK   vibe-python: "
 SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
-OFFERED = ["mistral-medium-3.5", "devstral-small", "local"]
+# Vibe 3.2.7 without a reachable model catalog (the fake answers 404) offers only its built-in model (F10).
+OFFERED = ["mistral-large-4-0"]
 OK_RESULT = {
     "message": {"content": "OK"},
-    "model": "mistral-medium-3.5",
+    "model": "mistral-large-4-0",
     "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cached_tokens": 0},
     "finishReason": "stop",
 }
@@ -117,10 +118,13 @@ class ContractModelsTest(ModelsContractCase):
         options = [option for option in answer["result"]["configOptions"] if option.get("id") == "model"]
         self.assertEqual(len(options), 1)
         option = options[0]
-        self.assertEqual(option["currentValue"], "mistral-medium-3.5")
+        self.assertEqual(option["currentValue"], "mistral-large-4-0")
         self.assertEqual([item.get("value") for item in option["options"]], OFFERED)
         keywords = profile_keywords()
-        self.assertEqual(keywords["fallback_models"], tuple(OFFERED[:2]))
+        # Until r12 the plugin still lists Vibe 2.24.5's models: none of them is offered by 3.2.7.
+        self.assertEqual(len(keywords["fallback_models"]), 2)
+        for value in keywords["fallback_models"]:
+            self.assertNotIn(value, OFFERED)
         for value in keywords["model_aliases"].values():
             self.assertIn(value, keywords["fallback_models"])
 
@@ -138,8 +142,8 @@ class ContractModelsTest(ModelsContractCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} ({VAR})")
         self.assertTrue(lines[1].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[1][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
-        self.assertEqual(lines[2], "OK   vibe-version: 2.24.5 (validated)")
-        self.assertEqual(lines[3], "OK   internals: 24 of 24 present")
+        self.assertEqual(lines[2], "OK   vibe-version: 3.2.7 (validated)")
+        self.assertEqual(lines[3], "OK   internals: 21 of 21 present")
         self.assertEqual(lines[4], SIGNED_IN)
         self.assertNotIn(KEY, result.stdout)
         self.start_launcher(["--hermes-native"], env)

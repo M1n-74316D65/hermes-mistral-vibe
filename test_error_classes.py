@@ -64,13 +64,6 @@ def expected(status, message=None, kind=None, code=None):
     return {"status": status, "message": message, "type": kind, "code": code}
 
 
-class FakeBackendError(RuntimeError):
-    def __init__(self, status, parsed_error, body_text):
-        super().__init__("fake backend error")
-        self.status = status
-        self.parsed_error = parsed_error
-        self.body_text = body_text
-
 
 class FakeSdkError(Exception):
     def __init__(self, status_code, body, message="SDK message"):
@@ -81,7 +74,7 @@ class FakeSdkError(Exception):
 
 
 def failure(exc):
-    return vibe_native_completion.backend_failure(exc, FakeBackendError, FakeSdkError)
+    return vibe_native_completion.backend_failure(exc, FakeSdkError)
 
 
 class ErrorClassesTest(unittest.TestCase):
@@ -216,18 +209,10 @@ class ErrorClassesTest(unittest.TestCase):
 
     def test_backend_failure(self):
         deep_list = "[" * 100000
-        deep_object = '{"a": ' * 100000 + "1" + "}" * 100000
         cases = [
-            ("402 budget", FakeBackendError(402, "API budget exhausted", BODY_2303),
-             expected(402, "API budget exhausted", "billing_api_budget_exhausted", "2303")),
-            ("401 detail", FakeBackendError(401, "Unauthorized", '{"detail": "Unauthorized"}'),
-             expected(401, "Unauthorized")),
-            ("401 detail, no parsed error", FakeBackendError(401, None, '{"detail": "Unauthorized"}'),
-             expected(401, "Unauthorized")),
             ("422 sdk", FakeSdkError(422, '{"object": "error", "message": "Unprocessable", '
                                           '"type": "invalid_request_error"}'),
              expected(422, "Unprocessable", "invalid_request_error")),
-            ("drop", FakeBackendError(None, "Network error", ""), expected(None, "Network error")),
             ("nested", FakeSdkError(400, '{"error": {"message": "Nested", "type": "nested_type", "code": 7}}'),
              expected(400, "Nested", "nested_type", "7")),
             ("top before nested", FakeSdkError(400, '{"message": "top", "type": "t1", "code": "c1", '
@@ -240,9 +225,6 @@ class ErrorClassesTest(unittest.TestCase):
              expected(400, "N")),
             ("detail list", FakeSdkError(422, '{"detail": [{"loc": ["body"], "msg": "x"}]}'), expected(422)),
             ("error not a dict", FakeSdkError(400, '{"error": "plain", "detail": "D"}'), expected(400, "D")),
-            ("parsed error wins", FakeBackendError(500, "Parsed", '{"message": "Body"}'), expected(500, "Parsed")),
-            ("parsed error empty str", FakeBackendError(500, "", '{"message": "Body"}'), expected(500, "")),
-            ("parsed error not str", FakeBackendError(500, 5, '{"message": "Body"}'), expected(500, "Body")),
             ("sdk message attribute ignored", FakeSdkError(400, '{"type": "t"}', message="SDK says"),
              expected(400, None, "t")),
             ("not json", FakeSdkError(500, "<html>oops</html>"), expected(500)),
@@ -250,29 +232,21 @@ class ErrorClassesTest(unittest.TestCase):
             ("json str", FakeSdkError(500, '"x"'), expected(500)),
             ("json null", FakeSdkError(500, "null"), expected(500)),
             ("bytes body", FakeSdkError(500, b'{"message": "x"}'), expected(500)),
-            ("none body", FakeBackendError(500, None, None), expected(500)),
             ("int code", FakeSdkError(429, '{"code": 1300}'), expected(429, None, None, "1300")),
             ("long int code", FakeSdkError(429, '{"code": ' + "1" * 300 + "}"),
              expected(429, None, None, "1" * 200)),
-            ("giant int body", FakeBackendError(429, "P", '{"message": "m", "code": ' + "9" * 5000 + "}"),
-             expected(429, "P")),
             ("bool code", FakeSdkError(400, '{"code": true}'), expected(400)),
             ("float code, int type", FakeSdkError(400, '{"code": 1.5, "type": 3}'), expected(400)),
             ("list code and message", FakeSdkError(400, '{"code": ["x"], "message": ["m"]}'), expected(400)),
             ("NaN values", FakeSdkError(400, '{"message": NaN, "code": Infinity}'), expected(400)),
-            ("bool status", FakeBackendError(True, "m", ""), expected(None, "m")),
             ("status 600", FakeSdkError(600, '{"message": "m"}'), expected(None, "m")),
             ("status 99", FakeSdkError(99, "{}"), expected(None)),
             ("status 100", FakeSdkError(100, "{}"), expected(100)),
             ("status 599", FakeSdkError(599, "{}"), expected(599)),
-            ("status str", FakeBackendError("402", "m", ""), expected(None, "m")),
-            ("status float", FakeBackendError(402.0, "m", ""), expected(None, "m")),
             ("long values", FakeSdkError(400, json.dumps({"message": "m" * 250, "type": "t" * 250,
                                                           "code": "c" * 250})),
              expected(400, "m" * 200, "t" * 200, "c" * 200)),
-            ("long parsed error", FakeBackendError(400, "p" * 250, ""), expected(400, "p" * 200)),
             ("deep list", FakeSdkError(400, deep_list), expected(400)),
-            ("deep object", FakeBackendError(400, "P", deep_object), expected(400, "P")),
         ]
         for label, exc, result in cases:
             with self.subTest(label=label):
@@ -281,17 +255,9 @@ class ErrorClassesTest(unittest.TestCase):
                     self.assertIs(type(result["status"]), int)
         self.assertIsNone(failure(ValueError("x")))
         self.assertIsNone(failure(RuntimeError("x")))
-        self.assertIsNone(vibe_native_completion.backend_failure(FakeBackendError(402, "m", ""), None, None))
-        self.assertIsNone(vibe_native_completion.backend_failure(FakeSdkError(422, "{}"), None, None))
-        self.assertEqual(vibe_native_completion.backend_failure(FakeSdkError(422, "{}"), None, FakeSdkError),
+        self.assertIsNone(vibe_native_completion.backend_failure(FakeSdkError(422, "{}"), None))
+        self.assertEqual(vibe_native_completion.backend_failure(FakeSdkError(422, "{}"), FakeSdkError),
                          expected(422))
-        self.assertEqual(vibe_native_completion.backend_failure(FakeBackendError(402, "m", ""),
-                         FakeBackendError, None), expected(402, "m"))
-        leaky = FakeBackendError(401, "Unauthorized", '{"detail": "Unauthorized"}')
-        leaky.headers = {"authorization": "Bearer " + KEY, "x-request-id": KEY}
-        leaky.reason = KEY
-        leaky.payload_summary = KEY
-        self.assertEqual(failure(leaky), expected(401, "Unauthorized"))
         result = failure(FakeSdkError(400, '{"message": "\\ud800x"}'))
         self.assertEqual(result["status"], 400)
         self.assertIsInstance(result["message"], str)

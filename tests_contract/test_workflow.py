@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 REQUIREMENTS = ROOT / "ci" / "requirements-vibe.txt"
 README = ROOT / "README.md"
-REQUIREMENTS_SHA256 = "b433a9bee87cf6b5a962cf522e88efef9d2471531ba74f93541e1c59174e639d"
+REQUIREMENTS_SHA256 = "0185de68b9da672ce062f01f835a3ed56c18cb49369dd20b1fee626ae04f1775"
 HERMES_COMMIT = "364f6582025d4c9c85690e1030924699f175b02d"
 PINS = {
     "actions/checkout": ("3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1"),

@@ -23,38 +23,34 @@ INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 ALLOWLIST = (
     "HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "VIBE_HOME",
-    "VIBE_TEST_DISABLE_KEYRING", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
+    "VIBE_TEST_DISABLE_KEYRING", "VIBE_CLI_OIDC_FLOW", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
 )
 REQUIRED = (
     "acp:RequestError", "acp.schema:AgentMessageChunk", "acp.schema:AgentThoughtChunk",
-    "acp.schema:TextContentBlock", "acp.schema:SetSessionConfigOptionResponse", "vibe.acp.entrypoint:main",
+    "acp.schema:TextContentBlock", "vibe.acp.entrypoint:main",
     "vibe.acp.agent:VibeAcpAgent.ext_method", "vibe.acp.agent:VibeAcpAgent.prompt",
-    "vibe.acp.agent:VibeAcpAgent.set_config_option", "vibe.acp.agent:VibeAcpAgent._get_session",
-    "vibe.acp.agent:VibeAcpAgent._config_options", "vibe.acp.exceptions:InvalidRequestError",
-    "vibe.app_server._legacy_session_runtime:LegacySessionRuntimeController._open_runtime",
-    "vibe.app_server.protocol:ConfigWriteOpWire", "vibe.core.config:DEFAULT_MISTRAL_API_ENV_KEY",
-    "vibe.core.config.layers.overrides:OverridesLayer.NAME",
-    "vibe.core.tools.mcp.registry:MCPRegistry.get_tools_async",
-    "vibe.core.types:AvailableTool", "vibe.core.types:LLMMessage",
-    "vibe.core.agent_loop._loop:AgentLoop._build_backend_metadata",
-    "vibe.core.agent_loop._loop:AgentLoop._get_extra_headers",
-    "vibe.core.agent_loop._loop:AgentLoop._update_stats",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete",
-    "vibe.core.llm.backend.mistral:MistralBackend.complete_streaming",
+    "vibe.acp.agent:VibeAcpAgent._get_session", "vibe.acp.exceptions:InvalidRequestError",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter.__init__",
+    "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",
+    "mistralai_vibe_local_harness.vibe:ProviderAuthRequired",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral:execute_mistral_completion",
+    "mistralai_vibe_local_harness.protocol:RustMessage",
+    "mistralai_vibe_local_harness.protocol:RustToolDefinition",
+    "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustReasoningPart",
+    "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
+    "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
+    "mistralai.client.errors:MistralError",
+    "httpx2:TransportError",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
-    "vibe.app_server._legacy_session_runtime", "vibe.app_server.protocol", "vibe.core.config",
-    "vibe.core.config.layers.overrides", "vibe.core.tools.mcp.registry", "vibe.core.types",
-    "vibe.core.agent_loop._loop", "vibe.core.llm.backend.mistral",
+    "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness.vibe",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
+    "mistralai.client.errors", "httpx2",
 )
-MODULE_NAMES = (
-    "acp", "acp.schema", "vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
-    "vibe.app_server", "vibe.app_server._legacy_session_runtime", "vibe.app_server.protocol", "vibe.core",
-    "vibe.core.config", "vibe.core.config.layers", "vibe.core.config.layers.overrides", "vibe.core.tools",
-    "vibe.core.tools.mcp", "vibe.core.tools.mcp.registry", "vibe.core.types", "vibe.core.agent_loop",
-    "vibe.core.agent_loop._loop", "vibe.core.llm", "vibe.core.llm.backend", "vibe.core.llm.backend.mistral",
-)
+# The modules main() itself imports (no other Vibe module): mocked by launch().
+MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
 START_ENV = {
     "MISTRAL_API_KEY": KEY, "DEBUG_MODE": "1", "VIBE_ENABLE_TELEMETRY": "true",
     "VIBE_ENABLE_CONNECTORS": "true", "VIBE_DEFAULT_AGENT": "auto-approve", "VIBE_DISABLED_TOOLS": "[]",
@@ -62,13 +58,14 @@ START_ENV = {
 SAFE_ENV = {
     "VIBE_ENABLE_TELEMETRY": "false", "VIBE_ENABLE_CONNECTORS": "false",
     "VIBE_DEFAULT_AGENT": "ask", "VIBE_DISABLED_TOOLS": '["*"]',
+    "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
-REFUSED_327 = (
-    "Mistral Vibe 3.2.7 is not validated with this plugin (validated: 2.24.5). "
-    "Install 2.24.5, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
+REFUSED_2245 = (
+    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7). "
+    "Install 3.2.7, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
 )
-WARNING_327 = (
-    "Warning: Mistral Vibe 3.2.7 is not validated with this plugin (validated: 2.24.5); "
+WARNING_2245 = (
+    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7); "
     "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1."
 )
 # The allowlisted variables of the start environment, with values the launch must keep unchanged.
@@ -156,7 +153,7 @@ def no_vibe_modules():
         sys.modules.update(saved)
 
 
-def refuse(argv, env, fake, installed="2.24.5", version_error=None):
+def refuse(argv, env, fake, installed="3.2.7", version_error=None):
     """Run main() with no Vibe module importable; return what happened (main is expected to refuse)."""
     version = Mock(side_effect=version_error) if version_error else Mock(return_value=installed)
     stderr = io.StringIO()
@@ -175,7 +172,7 @@ def refuse(argv, env, fake, installed="2.24.5", version_error=None):
                   blocked=list(finder.names), version=version)
 
 
-def launch(argv, env, fake, installed="2.24.5", plain=False):
+def launch(argv, env, fake, installed="3.2.7", plain=False):
     """Run main() with every Vibe module mocked; record os.environ when Vibe's entry point is called.
 
     plain=True replaces os.environ by a plain dict holding `env`, so it can hold a name putenv refuses ("").
@@ -186,7 +183,6 @@ def launch(argv, env, fake, installed="2.24.5", plain=False):
         if any(other.startswith(name + ".") for other in MODULE_NAMES):
             module.__path__ = []
         modules[name] = module
-    modules["vibe.core.config.layers.overrides"].OverridesLayer.NAME = "overrides"
     agent_class = modules["vibe.acp.agent"].VibeAcpAgent
     install = Mock()
     run_path = Mock(return_value={"install": install})
@@ -225,8 +221,8 @@ class EnvAllowlistTest(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(vibe_session_model.ENV_ALLOWLIST, frozenset(ALLOWLIST))
         self.assertIsInstance(vibe_session_model.ENV_ALLOWLIST, frozenset)
-        self.assertEqual(len(vibe_session_model.ENV_ALLOWLIST), 20)
-        self.assertEqual(len(set(ALLOWLIST)), 20)
+        self.assertEqual(len(vibe_session_model.ENV_ALLOWLIST), 21)
+        self.assertEqual(len(set(ALLOWLIST)), 21)
         self.assertEqual(vibe_session_model.ENV_ALLOWED_PREFIXES, ("LC_",))
         self.assertIsInstance(vibe_session_model.ENV_ALLOWED_PREFIXES, tuple)
 
@@ -267,46 +263,47 @@ class EnvAllowlistTest(unittest.TestCase):
                 self.assertIsInstance(run.error, SystemExit)
                 self.assertEqual(
                     str(run.error),
-                    f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 2.24.5.",
+                    f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.7.",
                 )
                 self.assertEqual(run.env, START)
                 self.assertEqual(run.stderr, "")
         for argv in ([], ["--hermes-native"], ["--help"]):
             with self.subTest(case="unvalidated", argv=argv):
-                run = refuse(argv, START, build_import(), installed="3.2.7")
+                run = refuse(argv, START, build_import(), installed="2.24.5")
                 self.assertIsInstance(run.error, SystemExit)
-                self.assertEqual(str(run.error), REFUSED_327)
+                self.assertEqual(str(run.error), REFUSED_2245)
                 self.assertEqual(run.env, START)
                 self.assertEqual(run.stderr, "")
         for argv in ([], ["--hermes-native"]):
             with self.subTest(case="lacking internals", argv=argv):
-                run = refuse(argv, START, build_import(drop=("vibe.core.types:LLMMessage",)))
+                run = refuse(argv, START, build_import(drop=("mistralai_vibe_local_harness.protocol:RustMessage",)))
                 self.assertIsInstance(run.error, SystemExit)
                 self.assertEqual(
                     str(run.error),
-                    "Mistral Vibe 2.24.5 lacks internals this plugin needs: vibe.core.types:LLMMessage "
-                    "(validated: 2.24.5).",
+                    "Mistral Vibe 3.2.7 lacks internals this plugin needs: "
+                    "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.7).",
                 )
                 self.assertEqual(run.env, START)
                 self.assertEqual(run.stderr, "")
         with self.subTest(case="unvalidated but allowed, lacking internals"):
             env = {**START, ALLOW: "1"}
-            run = refuse(["--hermes-native"], env, build_import(drop=("vibe.core.types:LLMMessage",)),
-                         installed="3.2.7")
+            run = refuse(["--hermes-native"], env,
+                         build_import(drop=("mistralai_vibe_local_harness.protocol:RustMessage",)),
+                         installed="2.24.5")
             self.assertIsInstance(run.error, SystemExit)
             self.assertEqual(
                 str(run.error),
-                "Mistral Vibe 3.2.7 lacks internals this plugin needs: vibe.core.types:LLMMessage "
-                "(validated: 2.24.5).",
+                "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
+                "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.7).",
             )
             self.assertEqual(run.env, env)
             self.assertEqual(run.stderr, "")
 
     def test_every_path_to_vibe_is_filtered(self):
         argvs = [[], ["--hermes-native"]] + [[flag] for flag in INFO_FLAGS] + [["--hermes-native", "--help"]]
-        for installed in ("2.24.5", "3.2.7"):
-            start = {**START, ALLOW: "1"} if installed == "3.2.7" else START
-            expected = {**EXPECTED, ALLOW: "1"} if installed == "3.2.7" else EXPECTED
+        for installed in ("3.2.7", "2.24.5"):
+            start = {**START, ALLOW: "1"} if installed == "2.24.5" else START
+            expected = {**EXPECTED, ALLOW: "1"} if installed == "2.24.5" else EXPECTED
             for argv in argvs:
                 with self.subTest(installed=installed, argv=argv):
                     run = launch(argv, start, build_import(), installed=installed)
@@ -314,7 +311,7 @@ class EnvAllowlistTest(unittest.TestCase):
                     self.assertEqual(run.seen, [expected])
                     self.assertEqual(run.env, expected)
                     run.vibe_main.assert_called_once_with()
-                    self.assertEqual(run.stderr, WARNING_327 + "\n" if installed == "3.2.7" else "")
+                    self.assertEqual(run.stderr, WARNING_2245 + "\n" if installed == "2.24.5" else "")
 
     def test_names_compared_exactly(self):
         start = {**START, **{name: f"KEYMARK-near-{index}" for index, name in enumerate(NEAR_MISSES)}}
@@ -335,7 +332,7 @@ class EnvAllowlistTest(unittest.TestCase):
     def test_overrides_still_win_over_a_wider_list(self):
         wider = vibe_session_model.ENV_ALLOWLIST | {
             "MISTRAL_API_KEY", "DEBUG_MODE", "VIBE_ENABLE_TELEMETRY", "VIBE_ENABLE_CONNECTORS",
-            "VIBE_DEFAULT_AGENT", "VIBE_DISABLED_TOOLS",
+            "VIBE_DEFAULT_AGENT", "VIBE_DISABLED_TOOLS", "VIBE_TOKEN_STORE", "VIBE_TEST_DISABLE_KEYRING",
         }
         with patch.object(vibe_session_model, "ENV_ALLOWLIST", wider):
             for argv in ([], ["--hermes-native"]):

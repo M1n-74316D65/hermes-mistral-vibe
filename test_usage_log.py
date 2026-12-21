@@ -79,8 +79,8 @@ PROTOCOL = """To see which figure native mode moves on your own account, follow 
 4. Re-check both figures and write down which one moved: the Vibe Code budget, the API usage, or both.
 5. Repeat in stock mode (without `--hermes-native`, where no usage line is written: count turns instead).
 
-With Vibe 2.24.5 the plugin cannot read the budget itself, so note both figures yourself."""
-OLD_SECTION_SHA256 = "77aae697f65516dffa17ac4f0e181833d5b379bf63c612c777e21c453cedc840"
+With Vibe 3.2.7 the plugin does not read the budget itself, so note both figures yourself."""
+OLD_SECTION_SHA256 = "b7b1a7b69d75a9b1281561da2759bb73cef1eecbd350eef7d363b99c8187ac9e"
 
 
 def line(model="mistral-medium-3.5", mode="nonstream", call_type="main_call", prompt="5", completion="2", cached="0",

@@ -26,7 +26,7 @@ NEW_SENTENCES = ('Each turn gets a fresh ACP session on a warm process, and the 
                  'server-side caching. A warm process is replaced after 500 turns.')
 # sha256 of the `## Security, privacy and compatibility` section (heading to the line before the next `## `, joined
 # by "\n") once the sentence above is changed, and of its third bullet before the change (86865f8).
-SECTION_AFTER = '3a93945a32df8a8a428df763677b7fb06140063cafc8d9d2a753961a9ef473aa'
+SECTION_AFTER = 'f5f3aee57361edae9b556bb3ac080509c0c828c1460917311c20406e7af89321'
 THIRD_BEFORE = '2f2feb5c5acf2184a571f78ca0d00d1ae2715c5ab2d8ac341d185bc433e7b878'
 
 

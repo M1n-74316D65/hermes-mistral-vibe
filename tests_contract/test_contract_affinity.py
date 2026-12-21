@@ -1,4 +1,4 @@
-"""r6: the affinity header and the call type on the wire (real launcher, Vibe 2.24.5, the fake; criteria 3 to 5)."""
+"""r6: the affinity header and the call type on the wire (real launcher, Vibe 3.2.7, the fake; criteria 3 to 5)."""
 import json
 import unittest
 
@@ -6,7 +6,7 @@ from test_contract_wire import VibeContractCase
 
 CONV_1 = "f3f3c3b210c1a3e18787d9afa5b9ec7d11030debfd046f95b1c2a9ef10a29cac"
 KEY = "KEYMARK-not-a-real-provider-key"
-USER_AGENT = "mistral-client-python/Mistral-Vibe/2.24.5"
+USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.7"
 USER_LAST = [{"role": "user", "content": "Reply with OK."}]
 TOOL_CALL = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}
 TOOL_LAST = [{"role": "user", "content": "Read a.txt."},

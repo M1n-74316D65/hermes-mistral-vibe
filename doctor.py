@@ -39,6 +39,8 @@ MAX_ATTEMPT_ID = 200
 # A sign-in URL is printed only when it is printable ASCII without spaces; the expiry only in ISO 8601 characters.
 _SIGN_IN_URL = re.compile(r"https?://[!-~]{1,2048}")
 _EXPIRES_AT = re.compile(r"[0-9TZ:.+-]{1,40}")
+# A device code is printed only when it is 1 to 64 printable ASCII characters without space.
+_USER_CODE = re.compile(r"[!-~]{1,64}")
 # A stop request while the sign-in waits (an SSH session that drops sends SIGHUP) unwinds so that the child is ended;
 # a stop signal the doctor inherited as ignored (nohup) stays ignored. While the child is ended, these and Ctrl-C are
 # held.
@@ -201,18 +203,24 @@ def _delegated(answer):
 
 
 def read_start(answer):
-    """(attemptId, signInUrl, expiresAt) of an acceptable start answer, else None (criterion 7)."""
+    """(attemptId, signInUrl, expiresAt, userCode) of an acceptable start answer, else None (criterion 7, r11 N11).
+
+    userCode is None when the answer has none (Vibe sends one only in its device flow).
+    """
     info = _delegated(answer)
     if info is None:
         return None
     attempt, url, expires = info.get("attemptId"), info.get("signInUrl"), info.get("expiresAt")
+    code = info.get("userCode")
     if not (isinstance(attempt, str) and 0 < len(attempt) <= MAX_ATTEMPT_ID):
         return None
     if not (isinstance(url, str) and _SIGN_IN_URL.fullmatch(url)):
         return None
     if not (isinstance(expires, str) and _EXPIRES_AT.fullmatch(expires)):
         return None
-    return attempt, url, expires
+    if not (code is None or (isinstance(code, str) and _USER_CODE.fullmatch(code))):
+        return None
+    return attempt, url, expires, code
 
 
 def read_complete(answer):
@@ -259,8 +267,12 @@ def sign_in(report):
             start = read_start(_answer(messages, 2))
             if start is None:
                 return ("FAIL", "sign-in", "unreadable answer")
-            attempt, url, expires = start
-            _write_all(report, f"INFO sign-in-url: {url}\nINFO sign-in-expires: {expires}\n".encode("ascii"))
+            attempt, url, expires, code = start
+            lines = f"INFO sign-in-url: {url}\n"
+            if code is not None:
+                lines += f"INFO sign-in-code: {code}\n"
+            lines += f"INFO sign-in-expires: {expires}\n"
+            _write_all(report, lines.encode("ascii"))
             messages = _messages(fd, time.monotonic() + SIGN_IN_WAIT)
             _send(child, 3, "authenticate",
                   {"methodId": DELEGATED, "_meta": {"action": "complete", "attemptId": attempt}})

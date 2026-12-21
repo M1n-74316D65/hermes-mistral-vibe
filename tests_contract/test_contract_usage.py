@@ -1,4 +1,4 @@
-"""r9: the usage Vibe 2.24.5 returns and the usage line built from it, on the real launcher against the fake
+"""r9: the usage Vibe 3.2.7 returns and the usage line built from it, on the real launcher against the fake
 (criteria 1, 2 and 5, test U6), and the fake's `usage=` option.
 """
 import http.client
@@ -89,7 +89,7 @@ class ContractUsageTest(VibeContractCase):
                     result = self.ask(stream)
                     self.assertEqual(result["usage"], {"prompt_tokens": 50, "completion_tokens": 7,
                                                        "cached_tokens": cached})
-                    self.assertEqual(result["model"], "mistral-medium-3.5")
+                    self.assertEqual(result["model"], "mistral-large-4-0")
         posts = self.fake.completion_posts()
         self.assertGreater(len(posts), 0)
         self.assertEqual([post["json"]["stream"] for post in posts], [False, True] * len(cases))
@@ -174,13 +174,13 @@ class ContractUsageLineTest(VibeContractCase):
     def test_usage_line_from_the_real_wheel(self):
         cls = self.make_client()
         calls = (
-            (False, USER_LAST, None, DETAILS, "Vibe ACP usage: model=mistral-medium-3.5 mode=nonstream "
+            (False, USER_LAST, None, DETAILS, "Vibe ACP usage: model=mistral-large-4-0 mode=nonstream "
              "call_type=main_call prompt_tokens=50 completion_tokens=7 cached_tokens=30 affinity=none"),
-            (True, TOOL_LAST, "conv-1", DETAILS, "Vibe ACP usage: model=mistral-medium-3.5 mode=stream "
+            (True, TOOL_LAST, "conv-1", DETAILS, "Vibe ACP usage: model=mistral-large-4-0 mode=stream "
              "call_type=secondary_call prompt_tokens=50 completion_tokens=7 cached_tokens=30 affinity=f3f3c3b210c1"),
-            (False, TOOL_LAST, "conv-1", NUM_CACHED, "Vibe ACP usage: model=mistral-medium-3.5 mode=nonstream "
+            (False, TOOL_LAST, "conv-1", NUM_CACHED, "Vibe ACP usage: model=mistral-large-4-0 mode=nonstream "
              "call_type=secondary_call prompt_tokens=50 completion_tokens=7 cached_tokens=0 affinity=f3f3c3b210c1"),
-            (True, USER_LAST, None, NUM_CACHED, "Vibe ACP usage: model=mistral-medium-3.5 mode=stream "
+            (True, USER_LAST, None, NUM_CACHED, "Vibe ACP usage: model=mistral-large-4-0 mode=stream "
              "call_type=main_call prompt_tokens=50 completion_tokens=7 cached_tokens=0 affinity=none"),
         )
         with self.assertLogs(level="DEBUG") as logs:

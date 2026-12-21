@@ -4,7 +4,6 @@ The launcher tests copy the setup of test_doctor.py (a temp HOME, a fake uv, fak
 print their own path and arguments). The plugin tests load __init__.py with providers.register_provider
 patched by a recorder. Most of these tests fail against today's vibe-acp-local, __init__.py and README.md.
 """
-import hashlib
 import importlib.util
 import inspect
 import os
@@ -38,8 +37,6 @@ FAKE_UV = (
     "fi\n"
     "exit 2\n"
 )
-# vibe_session_model.py at bd22dfb: criterion 3 says it does not change.
-VIBE_SESSION_MODEL_SHA256 = "4d3b5c3bd04121a19ec04866424b2a4e29b329368b428b4bacf1530dbbc73056"
 
 
 def write_script(path, text):
@@ -305,8 +302,6 @@ class LauncherToolDirTest(LauncherCase):
         self.assertIsNone(re.search(r"\beval\b", text))
 
     def test_variable_never_reaches_vibe(self):
-        digest = hashlib.sha256((ROOT / "vibe_session_model.py").read_bytes()).hexdigest()
-        self.assertEqual(digest, VIBE_SESSION_MODEL_SHA256)
         self.assertNotIn(VAR, vibe_session_model.ENV_ALLOWLIST)
         self.assertFalse(VAR.startswith(vibe_session_model.ENV_ALLOWED_PREFIXES))
         for argv in ([], ["--hermes-native"]):
@@ -530,19 +525,24 @@ INSTALL_BLOCK = (
     "  -r \"$HOME/.hermes/plugins/mistral-acp/ci/requirements-vibe.txt\"\n"
     "```"
 )
-LINE_15 = "Vibe offers to update itself, and an update replaces 2.24.5: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`~/.vibe/config.toml`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present."
+LINE_15 = "Vibe offers to update itself, and an update replaces 3.2.7: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`config.toml` in `VIBE_HOME`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present."
 LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider "
-           "mistral-acp -m mistral-medium-3.5`. Vibe 2.24.5 offers Mistral Medium 3.5 (`mistral-medium-3.5`, its "
-           "default) and Devstral Small (`devstral-small`) by default. A model Vibe does not offer is refused before "
-           "any call to Mistral, with Hermes' `model_not_found` verdict, rather than silently switched. Aliases: "
-           "`medium` and `devstral`.")
+           "mistral-acp -m mistral-5-0-flash`. Vibe 3.2.7 offers the models of the Mistral account it is signed in "
+           "to, under the ids it lists (Mistral 5 Flash was `mistral-5-0-flash` in our tests); without `-m`, Vibe's "
+           "own default model answers. Give `-m` one of those ids exactly: an alias that Vibe itself accepts, such "
+           "as `mistral-5-flash`, is refused by Hermes like any model Vibe does not list. A model Vibe does not "
+           "offer is refused before any call to Mistral, with Hermes' `model_not_found` verdict, rather than "
+           "silently switched; the refusal message lists the ids Vibe offers. Until a later release, the model "
+           "names and aliases Hermes lists for this provider (`mistral-medium-3.5`, `devstral-small`, `medium`, "
+           "`devstral`) are those of Vibe 2.24.5, and Hermes uses its default context window for every model Vibe "
+           "3.2.7 offers.")
 DIAGNOSE_TOOL_DIR = ("- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it "
                      "(`MISTRAL_ACP_VIBE_TOOL_DIR`, `UV_TOOL_DIR`, `uv tool dir` or `default`).")
 DIAGNOSE_PYTHON = ("- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not "
                    "installed in that folder, as a uv tool or as a `mistral-vibe` virtual environment.")
 OLD_DIAGNOSE_TOOL_DIR = "- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`UV_TOOL_DIR`, `uv tool dir` or `default`)."
 OLD_DIAGNOSE_PYTHON = "- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not installed as a uv tool in that folder."
-ERRORS_BULLET = ("- Model not offered by this Vibe (for example `mistral-large-4` on Vibe 2.24.5): `model_not_found`, "
+ERRORS_BULLET = ("- Model not offered by this Vibe (an id missing from the session's model list): `model_not_found`, "
                  "before any call to Mistral; Hermes does not retry it.")
 
 
@@ -568,14 +568,14 @@ class ReadmeFieldFixesTest(unittest.TestCase):
             self.assertEqual(install.count(INSTALL_BLOCK), 1)
         for needle in ("MISTRAL_ACP_VIBE_TOOL_DIR", "--require-hashes", "ci/requirements-vibe.txt",
                        "mistral-vibe/bin/python", "./vibe-acp-local --sign-in", "VIBE_HOME", "replaces",
-                       "2.24.5", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
-                       "uv tool install mistral-vibe==2.24.5", "enable_update_checks = false"):
+                       "3.2.7", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
+                       "uv tool install mistral-vibe==3.2.7", "enable_update_checks = false"):
             with self.subTest(section="Install", needle=needle):
                 self.assertIn(needle, install)
         with self.subTest(section="Install", check="order"):
             end_of_block = install.index(INSTALL_BLOCK) + len(INSTALL_BLOCK)
             first_variable = install.index("MISTRAL_ACP_VIBE_TOOL_DIR")
-            first_uv = install.index("uv tool install mistral-vibe==2.24.5")
+            first_uv = install.index("uv tool install mistral-vibe==3.2.7")
             line_15 = install.index(LINE_15)
             line_17 = install.index(LINE_17)
             self.assertTrue(end_of_block < first_variable < first_uv < line_15 < line_17)
@@ -584,11 +584,11 @@ class ReadmeFieldFixesTest(unittest.TestCase):
             self.assertIn(LINE_15, install_lines)
             self.assertIn(LINE_17, install_lines)
         with self.subTest(section="Install", check="uv tool install paragraph"):
-            matches = [line for line in install_lines if "uv tool install mistral-vibe==2.24.5" in line]
+            matches = [line for line in install_lines if "uv tool install mistral-vibe==3.2.7" in line]
             self.assertEqual(len(matches), 1)
             line = matches[0]
             for needle in ("vibe --setup", "replaces any", "`mistral-vibe` uv tool",
-                           "an update of that tool replaces 2.24.5"):
+                           "an update of that tool replaces 3.2.7"):
                 self.assertIn(needle, line)
             self.assertNotEqual(line, LINE_15)
         with self.subTest(section="Install", check="tool dir paragraph"):
@@ -630,14 +630,14 @@ class ReadmeFieldFixesTest(unittest.TestCase):
             for line in errors_lines:
                 self.assertFalse(line.startswith("Errors that are not Mistral HTTP"))
         screen = self.section("## Machine without a screen")
-        for needle in ("VIBE_TEST_DISABLE_KEYRING=1", "security add-generic-password", "-A", "any application",
-                       "0600", "keychain", "`$VIBE_HOME/.env`",
-                       "Keychain access from an SSH session or a LaunchDaemon is not verified",
-                       "./vibe-acp-local --doctor", "os_keyring", "vibe_home_env_file"):
+        for needle in ("VIBE_TEST_DISABLE_KEYRING=1", "`VIBE_TOKEN_STORE=file`", "`oidc_tokens.json`",
+                       "0600", "does not use the system keychain", "Anyone who can read that folder",
+                       "./vibe-acp-local --doctor", "os_keyring", "vibe_home_env_file", "`cli_oidc`"):
             with self.subTest(section="Machine without a screen", needle=needle):
                 self.assertIn(needle, screen)
         with self.subTest(section="Machine without a screen", check="old paragraph gone"):
             self.assertNotIn("Vibe stores the key itself: in the macOS keychain, or in", screen)
+            self.assertNotIn("security add-generic-password", screen)
 
 
 if __name__ == "__main__":

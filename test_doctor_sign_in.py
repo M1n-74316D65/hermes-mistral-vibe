@@ -35,8 +35,9 @@ SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
 INFO = [f"INFO sign-in-url: {URL}", f"INFO sign-in-expires: {EXPIRES}"]
 FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status": STATUS_OK}
 # sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n"):
-# r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines.
-DIAGNOSE_SHA256 = "36926d11345f1c9c2241a89f803212fc72f561763e54912daaf9778bd16a8102"
+# r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines;
+# r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7).
+DIAGNOSE_SHA256 = "94e10394a4d7e5cf0ae0deedae5d67d4f3e8178d565e3857c22bd1d4f85419db"
 FAKE_AGENT = r'''import atexit
 import json
 import logging
@@ -631,9 +632,10 @@ class DoctorSignInTest(SignInCase):
                          DIAGNOSE_SHA256)
         section = readme_section("## Machine without a screen")
         for text in ("./vibe-acp-local --sign-in", "SSH", "URL", "15 minutes", "keychain",
-                     "`$VIBE_HOME/.env`", "0600", "LaunchDaemon", "not verified",
-                     "./vibe-acp-local --doctor", "os_keyring", "vibe_home_env_file",
-                     "INFO sign-in-url:", "INFO sign-in-expires:", "OK   sign-in: authenticated"):
+                     "`oidc_tokens.json`", "0600", "`VIBE_TOKEN_STORE=file`", "`VIBE_CLI_OIDC_FLOW=device`",
+                     "http://127.0.0.1:8766", "./vibe-acp-local --doctor", "os_keyring", "vibe_home_env_file",
+                     "INFO sign-in-url:", "INFO sign-in-code:", "INFO sign-in-expires:",
+                     "OK   sign-in: authenticated"):
             with self.subTest(text):
                 self.assertIn(text, section)
 

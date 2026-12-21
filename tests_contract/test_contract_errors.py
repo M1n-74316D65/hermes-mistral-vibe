@@ -1,4 +1,4 @@
-"""r5: error data on the ACP wire, real launcher and Vibe 2.24.5 against the fake (brief criteria 3, 4 and 11)."""
+"""r5: error data on the ACP wire, real launcher and Vibe 3.2.7 against the fake (brief criteria 3, 4 and 11)."""
 import http.client
 import json
 import unittest
@@ -7,10 +7,7 @@ import fake_mistral
 from test_contract_wire import VibeContractCase
 
 KEY = "KEYMARK-not-a-real-provider-key"
-UNAUTHORIZED_TEXT = "Invalid API key. Please check your API key and try again."
-RATE_LIMIT_TEXT = "Rate limit exceeded. Please wait a moment before trying again."
 TIMEOUT_TEXT = "Mistral Vibe sent no completion progress for 1 seconds"
-BACKEND_PREFIX = "LLM backend error [mistral]"
 BODIES = {
     401: {"detail": "Unauthorized"},
     402: {"object": "error", "message": "API budget exhausted", "type": "billing_api_budget_exhausted", "code": "2303"},
@@ -42,22 +39,26 @@ class ContractErrorsTest(VibeContractCase):
         self.assertNotIn(KEY, json.dumps(error))
         return error["data"]["details"]
 
+    def new_session(self):
+        """A new ACP session in the same Vibe process; later complete() calls use it."""
+        answer, _ = self.call("session/new", {"cwd": str(self.cwd), "mcpServers": []})
+        self.session_id = (answer.get("result") or {}).get("sessionId")
+        self.assertIsInstance(self.session_id, str)
+
     def test_http_errors_carry_backend_data(self):
         self.open_session("http_error")
-        for status in (401, 402, 422, 500):
+        cases = [(status, stream) for status in (401, 402, 422, 500) for stream in (False, True)]
+        self.assertEqual(len(cases), 8)
+        for status, stream in cases:
             self.fake.error_status = status
             self.fake.error_body = BODIES[status]
-            for stream in (False, True):
-                with self.subTest(status=status, stream=stream):
-                    answer, seconds, _ = self.complete(stream)
-                    details = self.backend_details(answer, BACKENDS[status])
-                    self.assertLess(seconds, 20)
-                    if status == 401:
-                        self.assertEqual(details, UNAUTHORIZED_TEXT)
-                    elif status == 422:
-                        self.assertEqual(json.loads(details), BODIES[422])
-                    else:
-                        self.assertTrue(details.startswith(BACKEND_PREFIX))
+            # A 401 makes every later resolve() of its session fail (static key, F4): one session per case.
+            self.new_session()
+            with self.subTest(status=status, stream=stream):
+                answer, seconds, _ = self.complete(stream)
+                details = self.backend_details(answer, BACKENDS[status])
+                self.assertLess(seconds, 20)
+                self.assertEqual(details, "Mistral API error")
         posts = self.fake.completion_posts()
         self.assertGreater(len(posts), 0)
 
@@ -67,7 +68,7 @@ class ContractErrorsTest(VibeContractCase):
             with self.subTest(stream=stream):
                 answer, seconds, _ = self.complete(stream)
                 details = self.backend_details(answer, BACKENDS[429])
-                self.assertEqual(details, RATE_LIMIT_TEXT)
+                self.assertEqual(details, "Mistral API error")
                 self.assertLess(seconds, 20)
         self.assertGreater(len(self.fake.completion_posts()), 0)
 
@@ -77,7 +78,7 @@ class ContractErrorsTest(VibeContractCase):
             with self.subTest(stream=stream):
                 answer, seconds, _ = self.complete(stream)
                 details = self.backend_details(answer, NETWORK)
-                self.assertTrue(details.startswith(BACKEND_PREFIX))
+                self.assertEqual(details, "Network error")
                 self.assertLess(seconds, 20)
         self.assertGreater(len(self.fake.completion_posts()), 0)
 
