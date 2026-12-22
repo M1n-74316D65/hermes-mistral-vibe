@@ -572,11 +572,11 @@ class VibeHarnessTimeoutsTest(unittest.TestCase):
     def test_generic_answers_carry_no_text(self):
         timeouts = {"firstToken": 60, "idle": 35, "total": 60}
         cases = []
-        error = ProviderStreamError("KEYMARK-stream-message", 429,
+        error = ProviderStreamError("KEYMARK-stream-message", None,
                                     body='{"message": "KEYMARK-stream-body"}')
         cases.append(("streamed ProviderStreamError after a text delta", True,
                       [self.step_raising(error, [ProviderStreamDelta(text="a")])], error))
-        error = ProviderStreamError("KEYMARK-stream-message", 429,
+        error = ProviderStreamError("KEYMARK-stream-message", None,
                                     body='{"message": "KEYMARK-stream-body"}')
         cases.append(("non-streamed ProviderStreamError", False,
                       [self.step_raising(error)], error))
@@ -585,7 +585,7 @@ class VibeHarnessTimeoutsTest(unittest.TestCase):
                       [self.step_raising(error, [ProviderStreamDelta(text="a")])], error))
         error = TimeoutError("KEYMARK-timeout-text")
         cases.append(("non-streamed TimeoutError", False, [self.step_raising(error)], error))
-        error = ProviderStreamError("KEYMARK-stream-message", 503, body=None)
+        error = ProviderStreamError("KEYMARK-stream-message", None, body=None)
         cases.append(("non-streamed ProviderStreamError without a body", False,
                       [self.step_raising(error)], error))
         self.assertEqual(len(cases), 5)

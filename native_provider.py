@@ -17,6 +17,8 @@ log = logging.getLogger("agent.vibe_acp")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 _AFFINITY = re.compile(r"[0-9a-f]{64}")
 OFFERED_LIMIT = 32
+# The reasoning words the client passes to Vibe's extension (r13b B9); any other value is not sent.
+REASONING_WORDS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def offered_models(session, disabled=None):
@@ -243,6 +245,9 @@ def client_class(base, stream_context, live, warm=None):
                                tools=tools or [], toolChoice=tool_choice, stream=stream)
                 if options.get("temperature") is not None:
                     payload["temperature"] = options["temperature"]
+                effort = options.get("reasoning_effort")
+                if isinstance(effort, str) and effort in REASONING_WORDS:
+                    payload["reasoning"] = effort
                 if (limit := options.get("max_tokens") or options.get("max_completion_tokens")) is not None:
                     payload["maxTokens"] = limit
                 # Vibe refuses a total above one day and would fall back to its 120 s default.

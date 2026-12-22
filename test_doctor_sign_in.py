@@ -37,7 +37,7 @@ FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status
 # sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n"):
 # r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines;
 # r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7).
-DIAGNOSE_SHA256 = "94e10394a4d7e5cf0ae0deedae5d67d4f3e8178d565e3857c22bd1d4f85419db"
+DIAGNOSE_SHA256 = "eb34b376d800d333203a093466a0baac898747344a43bb58f3b32207abaff6d0"
 FAKE_AGENT = r'''import atexit
 import json
 import logging

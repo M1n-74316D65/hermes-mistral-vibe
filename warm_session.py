@@ -32,8 +32,12 @@ class VibeBackendError(RuntimeError):
         self.body = body
 
 
-class VibeConnectionError(ConnectionError):
-    """A Mistral network failure that Vibe reported without an HTTP status."""
+class VibeConnectionError(RuntimeError):
+    """A Mistral network failure that Vibe reported without an HTTP status.
+
+    Not a ConnectionError (r13b B12): Hermes' stream layer would reconnect it inside each of its attempts. Hermes
+    still classifies it `timeout` by its class name.
+    """
 
 
 _TIMEOUT_NAMES = ('total', 'firstToken', 'idle')

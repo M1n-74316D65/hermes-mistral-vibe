@@ -22,6 +22,7 @@ REQUIRED = (
     "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",
     "mistralai_vibe_local_harness.vibe:ProviderAuthRequired",
     "mistralai_vibe_local_harness.vibe.adapters.mistral:execute_mistral_completion",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral:ProviderStreamError",
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
@@ -182,7 +183,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
-        self.assertEqual(len(REQUIRED), 21)
+        self.assertEqual(len(REQUIRED), 22)
         self.assertIs(vibe_session_model.import_module, importlib.import_module)
 
     def test_all_present(self):

@@ -455,7 +455,7 @@ class ProfileShapeTest(CatalogCase):
         overridden = {name for name, value in vars(plugin.MistralACPProfile).items()
                       if callable(value) and not name.startswith("__") and hasattr(ProviderProfile, name)}
         self.assertEqual(overridden, {"create_client", "get_model_context_length", "discover_models",
-                                      "fetch_models", "invalidate_catalog_cache"})
+                                      "fetch_models", "invalidate_catalog_cache", "build_api_kwargs_extras"})
         kept = ("picker_catalog", "static_models", "catalog_credential_files", "model_capabilities",
                 "live_context_length")
         self.assertEqual(len(kept), 5)

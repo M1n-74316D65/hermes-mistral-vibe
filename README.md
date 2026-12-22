@@ -12,7 +12,9 @@ What the fork changes:
 
 - Runs on Mistral Vibe 3.2.7 through Vibe's unified runtime. Vibe 2.24.5, which upstream pins, is no longer supported.
 - Lists the models the signed-in Vibe offers and refuses any other model before calling Mistral. Hermes gets the context window of seven known models.
-- Passes the HTTP status of a Mistral failure to Hermes, so that Hermes can classify it (`auth`, `billing`, `rate_limit`, `server_error` and others) and choose how to recover.
+- Passes the HTTP status of a Mistral failure to Hermes, so that Hermes can classify it (`auth`, `billing`, `rate_limit`, `server_error` and others) and choose how to recover, also when Mistral reports the failure inside a reply that had already started streaming.
+- Applies a temperature Hermes sends, from 0 to 1.5, except to models that pick their own sampling, such as `mistral-large-4-0`. Hermes Agent 1.0.7 sends one for some of its auxiliary tasks, not for the conversation itself.
+- Applies the reasoning effort set in Hermes (`/reasoning`, or `agent.reasoning_effort`), on the levels each model offers (thinking off gives the lowest level of a model that cannot turn reasoning off); without one, Vibe's default (`high`) applies.
 - Bounds each call by the time windows listed under Timeouts, and reports a timeout to Hermes when one of these windows expired, not when one of Vibe's own stall limits ends a reply.
 - Makes `--hermes-native` a real switch between native and stock modes, based on Thorballer/hermes-mistral-acp#2 by kyoto-aircon.
 - Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor` and `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen).
@@ -23,10 +25,9 @@ Status and known limits:
 
 - Tested on macOS with Hermes Agent 1.0.7 and Mistral Vibe 3.2.7. Not tested on Linux or Windows, and the GitHub Actions workflow has not run yet.
 - Stock mode (without `--hermes-native`) is not validated on Vibe 3.2.7.
-- A temperature or a reasoning effort set in Hermes is not applied: Vibe's own defaults apply.
 - Image inputs are not supported.
 - Billing on a Mistral Vibe subscription is not guaranteed: see Billing below.
-- A network failure that lasts a whole turn can lead to dozens of calls: 54 were measured with Hermes Agent 1.0.7 (see Errors below).
+- A network failure that lasts a whole turn can lead to 18 calls, measured with Hermes Agent 1.0.7 (see Errors below).
 
 How it was made: Hermes Agent ran the work and wrote the briefs and the prompts. Mistral Vibe (model Mistral 5 Flash) wrote the code and the tests into the repository; most prompts gave it the exact text to write. Every change was checked by the tests and reviewed adversarially by OpenAI Codex before it was committed: the 13 reviews that made the changes above took 19 Codex passes and found 7 issues, all fixed. After them the plugin had 354 tests; upstream had 28. The plugin was also tried for real through Hermes Agent 1.0.7 on a Mistral Vibe subscription. Docstrings and comments refer to review rounds (such as r11) and to criteria of review briefs (such as N7) that are not published.
 
@@ -62,7 +63,7 @@ From the plugin's folder, run `./vibe-acp-local --doctor`. It prints one line pe
 check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
 OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.7 (validated)
-OK   internals: 21 of 21 present
+OK   internals: 22 of 22 present
 OK   sign-in: authenticated (os_keyring)
 ```
 
@@ -84,7 +85,7 @@ Set `VIBE_CLI_OIDC_FLOW=device` in that shell first (the launcher lets that vari
 check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
 OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.7 (validated)
-OK   internals: 21 of 21 present
+OK   internals: 22 of 22 present
 INFO sign-in-url: https://…
 INFO sign-in-code: ABCD-EFGH
 INFO sign-in-expires: 2026-12-19T14:25:47Z
@@ -130,7 +131,7 @@ With Vibe 3.2.7 the plugin does not read the budget itself, so note both figures
 
 ## Errors
 
-Hermes now receives the HTTP status of a Mistral failure. Vibe answers it with the status and the provider's message, type and code (each cut to 200 characters), and the plugin raises an exception that carries `status_code` and `body`, so Hermes' own error classifier picks the recovery. Verdicts of Hermes v1.0.7:
+Hermes now receives the HTTP status of a Mistral failure, also when Mistral reports it inside a reply that had already started streaming (Vibe gives such an error 502 when Mistral names no status). Vibe answers it with the status and the provider's message, type and code (each cut to 200 characters), and the plugin raises an exception that carries `status_code` and `body`, so Hermes' own error classifier picks the recovery. Verdicts of Hermes v1.0.7:
 
 - 401 or 403 (key refused or access forbidden): `auth`.
 - 402 (payment required, for example an exhausted budget): `billing`.
@@ -140,11 +141,11 @@ Hermes now receives the HTTP status of a Mistral failure. Vibe answers it with t
 - Timeout (the plugin's first-token, idle or total window expired): `timeout`.
 - Model not offered by this Vibe (an id missing from the session's model list): `model_not_found`, before any call to Mistral; Hermes does not retry it.
 
-Other errors that are not Mistral HTTP or network failures reach Hermes as a generic error that names only the exception's class, which Hermes classifies as `unknown`: for example `Hermes native completion failed (StreamStalledError)` when one of Vibe's own stall limits ended the reply (see Timeouts). So does an error Mistral reports inside a reply that had already started streaming: Hermes does not see its status. The model refusal keeps `model_not_found` whatever words the ids hold, such as `overloaded`, `rate_limit` or `quota`: the plugin gives Hermes that verdict itself. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
+Other errors that are not Mistral HTTP or network failures reach Hermes as a generic error that names only the exception's class, which Hermes classifies as `unknown`: for example `Hermes native completion failed (StreamStalledError)` when one of Vibe's own stall limits ended the reply (see Timeouts). The model refusal keeps `model_not_found` whatever words the ids hold, such as `overloaded`, `rate_limit` or `quota`: the plugin gives Hermes that verdict itself. The body Mistral sends when a Vibe or API budget is exhausted was not measured: the 402 verdict rests on the status alone.
 
 Vibe 3.2.7 retries a 429, a 5xx and a network failure by itself. For each call the plugin lowers that retry budget to 10 seconds less than the first-token window (streamed) or than the remaining request time (not streamed), never above Vibe's own `api_retry_max_elapsed_time` (300 seconds by default), so that the last failure reaches Hermes with its status before that window ends. In a streamed reply, once a first chunk (text, reasoning or a tool call) has arrived, Vibe retries nothing: the failure ends the call and reaches Hermes as listed above. A refused key or an expired sign-in (401) is asked of Vibe again once, and the request is sent again only when Vibe then gives a different credential; the retries of the request sent again end 10 seconds before the same window. With an API key in Vibe's `.env` rather than a sign-in, Vibe has no other credential to give, so the request is not sent again: Hermes gets `auth`, and its next call, in a new Vibe session, uses that key again.
 
-Hermes then applies its own policy to what reaches it, as for any provider. It retries a retryable verdict (`rate_limit`, `server_error`, `overloaded`, `timeout`, `unknown`), three attempts by default (`agent.api_max_retries`). Within an attempt it reconnects a network failure by itself up to two more times (`HERMES_STREAM_RETRIES`), and after a 5xx it may send the request again without streaming, at most once a minute. For `timeout`, `server_error` and `overloaded` it may then start up to five more rounds after a wait while nothing has been shown yet (`agent.auto_recovery_cycles`). Every call Hermes makes is a new call to Vibe, with Vibe's own retries inside it, so a failure that lasts a whole turn can cost dozens of calls: 54 were measured for a network failure on Hermes Agent 1.0.7. Hermes does not retry `auth`, `billing`, `format_error` or `model_not_found`.
+Hermes then applies its own policy to what reaches it, as for any provider. It retries a retryable verdict (`rate_limit`, `server_error`, `overloaded`, `timeout`, `unknown`), three attempts by default (`agent.api_max_retries`). After a 5xx it may send the request again without streaming, at most once a minute. For `timeout`, `server_error` and `overloaded` it may then start up to five more rounds after a wait while nothing has been shown yet (`agent.auto_recovery_cycles`). Every call Hermes makes is a new call to Vibe, with Vibe's own retries inside it, so a failure that lasts a whole turn can cost many calls: 18 were measured for a network failure on Hermes Agent 1.0.7. The plugin reports a network failure with an exception that is not a Python `ConnectionError`, so Hermes does not also reconnect it within an attempt (`HERMES_STREAM_RETRIES`). Hermes does not retry `auth`, `billing`, `format_error` or `model_not_found`. When the failure ends a reply that had already shown text, Hermes 1.0.7 does not retry it: it keeps the text and asks the model to continue, up to three more calls (a context overflow ends the turn instead).
 
 ## Development
 

@@ -156,14 +156,14 @@ class ErrorClassesTest(unittest.TestCase):
                 backend = {"status": None, "message": message, "type": None, "code": None}
                 exc = self.raised(backend_answer(backend))
                 self.assertIs(type(exc), warm_session.VibeConnectionError)
-                self.assertIsInstance(exc, ConnectionError)
-                self.assertNotIsInstance(exc, RuntimeError)
+                self.assertNotIsInstance(exc, ConnectionError)
+                self.assertIsInstance(exc, RuntimeError)
                 self.assertEqual(str(exc), text)
                 self.assertEqual(exc.args, (text,))
                 self.assertFalse(hasattr(exc, "status_code"))
                 self.assertFalse(hasattr(exc, "body"))
-        self.assertTrue(issubclass(warm_session.VibeConnectionError, ConnectionError))
-        self.assertFalse(issubclass(warm_session.VibeConnectionError, RuntimeError))
+        self.assertFalse(issubclass(warm_session.VibeConnectionError, ConnectionError))
+        self.assertTrue(issubclass(warm_session.VibeConnectionError, RuntimeError))
 
     def test_timeout_answer_becomes_timeout_error(self):
         for name in ("total", "firstToken", "idle"):
@@ -309,6 +309,9 @@ class ErrorClassesTest(unittest.TestCase):
         joined = "\n".join(section)
         self.assertIn("HTTP status", joined)
         self.assertIn("not measured", joined)
+        self.assertIn("18 were measured for a network failure", joined)
+        self.assertIn("not a Python `ConnectionError`", joined)
+        self.assertNotIn("54", joined)
         requirements = [
             ("- 401", ["403", "`auth`"]),
             ("- 402", ["`billing`"]),

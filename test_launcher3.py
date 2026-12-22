@@ -43,6 +43,7 @@ REQUIRED = (
     "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery",
     "mistralai_vibe_local_harness.vibe:ProviderAuthRequired",
     "mistralai_vibe_local_harness.vibe.adapters.mistral:execute_mistral_completion",
+    "mistralai_vibe_local_harness.vibe.adapters.mistral:ProviderStreamError",
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
@@ -392,10 +393,10 @@ class Launcher3Test(SignInCase):
                 self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
     def test_required_symbols_exact(self):
-        self.assertEqual(len(REQUIRED), 21)
-        self.assertEqual(len(set(REQUIRED)), 21)
+        self.assertEqual(len(REQUIRED), 22)
+        self.assertEqual(len(set(REQUIRED)), 22)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
-        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 21)
+        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 22)
 
     def test_sign_in_code_line(self):
         url_line = f"INFO sign-in-url: {URL}"

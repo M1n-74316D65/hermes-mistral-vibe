@@ -28,6 +28,10 @@ CONTEXT_LENGTHS = {'mistral-large-4-0': 400_000, 'mistral-5-0-flash': 400_000, '
 # None and Hermes keeps its own list or falls back to this model.
 VIBE_DEFAULT_MODEL = 'mistral-large-4-0'
 
+# The efforts of Hermes' reasoning setting the profile passes on (r13b B8); Hermes clamps its own `ultra` to
+# `max` before the profile sees it, and thinking off is passed as `none`.
+REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+
 # One discovery at a time, memoized per launch home: a result with rows is reused for DISCOVERY_TTL
 # seconds, a None result for DISCOVERY_RETRY seconds, and one discovery budgets DISCOVERY_TIMEOUT seconds
 # from spawn to the session/new answer.
@@ -163,6 +167,22 @@ class MistralACPProfile(ProviderProfile):
         if '--hermes-native' in VibeTransport.default_args:
             return _client(**kwargs)
         return VibeTransport(**kwargs)
+
+    def build_api_kwargs_extras(self, *, reasoning_config=None, **context):
+        """Hermes' reasoning setting as the client's `reasoning_effort` keyword (r13b B8), else nothing.
+
+        Thinking off (`enabled` is False) gives `none`; an `effort` among REASONING_EFFORTS gives that word;
+        anything else, or no dict, gives ({}, {}), so Vibe's own default applies. The other arguments are
+        ignored.
+        """
+        if not isinstance(reasoning_config, dict):
+            return {}, {}
+        if reasoning_config.get('enabled') is False:
+            return {}, {'reasoning_effort': 'none'}
+        effort = reasoning_config.get('effort')
+        if isinstance(effort, str) and effort in REASONING_EFFORTS:
+            return {}, {'reasoning_effort': effort}
+        return {}, {}
 
     def get_model_context_length(self, model):
         if isinstance(model, str):

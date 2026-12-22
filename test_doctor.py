@@ -234,7 +234,7 @@ class DoctorFunctionsTest(unittest.TestCase):
         probe = Mock(return_value=[])
         self.assertEqual(
             self.doctor.check_internals(probe),
-            ("OK", "internals", "21 of 21 present"),
+            ("OK", "internals", "22 of 22 present"),
         )
         probe.assert_called_once_with()
         missing = ["mistralai.client.errors:MistralError", "httpx2:TransportError"]
@@ -335,7 +335,7 @@ class DoctorFilesTest(unittest.TestCase):
             "check uv-tool-dir:",
             "vibe-python",
             "OK   vibe-version: 3.2.7 (validated)",
-            "OK   internals: 21 of 21 present",
+            "OK   internals: 22 of 22 present",
             "OK   sign-in: authenticated",
             "FAIL",
             "SKIP",

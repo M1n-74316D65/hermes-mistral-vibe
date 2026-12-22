@@ -146,7 +146,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
             "OK   vibe-version: 3.2.7 (validated)",
-            "OK   internals: 21 of 21 present",
+            "OK   internals: 22 of 22 present",
             "OK   sign-in: authenticated (vibe_home_env_file)",
         ])
         self.assertEqual(result.stderr, "")
@@ -161,7 +161,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
             "OK   vibe-version: 3.2.7 (validated)",
-            "OK   internals: 21 of 21 present",
+            "OK   internals: 22 of 22 present",
             "FAIL sign-in: not authenticated",
         ])
         self.assertEqual(result.stderr, "")
@@ -175,7 +175,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assert_python_line(lines[1])
         self.assertEqual(lines[2:], [
             "OK   vibe-version: 3.2.7 (validated)",
-            "OK   internals: 21 of 21 present",
+            "OK   internals: 22 of 22 present",
             "FAIL sign-in: not authenticated",
         ])
         self.assertEqual(result.stderr, "")

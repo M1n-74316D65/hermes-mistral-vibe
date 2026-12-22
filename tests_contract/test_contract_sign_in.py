@@ -95,7 +95,7 @@ class SignInContractCase(VibeContractCase):
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} (UV_TOOL_DIR)")
         self.assertTrue(lines[1].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[1][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
-        self.assertEqual(lines[2:5], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 21 of 21 present",
+        self.assertEqual(lines[2:5], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 22 of 22 present",
                                       f"INFO sign-in-url: {self.fake.base_url}/vibe/sign-in/p1?challenge=abc"])
         match = EXPIRES_LINE.fullmatch(lines[5])
         self.assertIsNotNone(match)

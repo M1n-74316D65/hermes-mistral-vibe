@@ -11,6 +11,10 @@ METHOD = "hermes/v1/complete"
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
 _AFFINITY = re.compile(r"[0-9a-f]{64}")
+# r13b B10: the reasoning word Hermes sends -> the per-call route copy's request_thinking. Every value is a word
+# Vibe 3.2.7 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
+REQUEST_THINKING = {"none": "lowest", "minimal": "low", "low": "low", "medium": "medium", "high": "high",
+                    "xhigh": "xhigh", "max": "max"}
 
 # session id -> UnifiedHarnessBackendAdapter, filled by the __init__ wrapper install() adds (hook F).
 _ADAPTERS = WeakValueDictionary()
@@ -135,8 +139,22 @@ def backend_failure(exc, sdk_error):
     """
     if sdk_error is None or not isinstance(exc, sdk_error):
         return None
-    status = getattr(exc, "status_code", None)
-    text = getattr(exc, "body", None)
+    return _failure(getattr(exc, "status_code", None), getattr(exc, "body", None))
+
+
+def stream_failure(exc, stream_error):
+    """{status, message, type, code} of an error Mistral reported inside a started stream, else None.
+
+    Reads only `.status` and `.body` (the error event's JSON) of a `stream_error` instance, with
+    backend_failure's rules; never str(exc), which holds the provider's message.
+    """
+    if stream_error is None or not isinstance(exc, stream_error):
+        return None
+    return _failure(getattr(exc, "status", None), getattr(exc, "body", None))
+
+
+def _failure(status, text):
+    """{status, message, type, code} from a status and a body text (backend_failure's rules)."""
     if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
         status = None
     body = {}
@@ -178,7 +196,7 @@ def install(agent_class):
         RustToolDefinition,
     )
     from mistralai_vibe_local_harness.vibe import ProviderAuthRequired
-    from mistralai_vibe_local_harness.vibe.adapters.mistral import execute_mistral_completion
+    from mistralai_vibe_local_harness.vibe.adapters.mistral import ProviderStreamError, execute_mistral_completion
     from vibe.acp.exceptions import InvalidRequestError
     from vibe.app_server._unified_harness_backend_adapter import UnifiedHarnessBackendAdapter
 
@@ -344,6 +362,25 @@ def install(agent_class):
             "agent", 1 if call_type_for(params["messages"]) == "secondary_call" else 0))
         metadata["message_id"] = str(uuid4())
         route = _attr(call_config, "active_model")
+        # B1, B10: a temperature Hermes sends, from 0 to 1.5 (Mistral's bounds), and the reasoning word it sends go
+        # on one per-call copy of the route; any other value leaves the route as it is. The session's route is
+        # never changed.
+        route_changes = {}
+        temperature = params.get("temperature")
+        if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) and 0 <= temperature <= 1.5:
+            route_changes["temperature"] = float(temperature)
+        reasoning = params.get("reasoning")
+        if isinstance(reasoning, str) and reasoning in REQUEST_THINKING:
+            route_changes["request_thinking"] = REQUEST_THINKING[reasoning]
+        if route_changes:
+            # B2: every changed name must be an init field of Vibe's route, and the copy must succeed.
+            if not (dataclasses.is_dataclass(route) and not isinstance(route, type)
+                    and set(route_changes) <= {field.name for field in dataclasses.fields(route) if field.init}):
+                raise InvalidRequestError(RUNTIME_ERROR)
+            try:
+                route = dataclasses.replace(route, **route_changes)
+            except (AttributeError, TypeError):
+                raise InvalidRequestError(RUNTIME_ERROR) from None
         # N9: which watchdog window is current, for the timeout error.
         bound, which = (first_token, "firstToken") if stream else (total, "total")
         stream_id = str(uuid4())
@@ -453,6 +490,14 @@ def install(agent_class):
                 raise
             raise RequestError.internal_error(
                 {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
+            ) from exc
+        except ProviderStreamError as exc:
+            # B3: an error Mistral reported inside a started stream keeps its status, as a MistralError does.
+            status = getattr(exc, "status", None)
+            if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
+                raise
+            raise RequestError.internal_error(
+                {"details": "Mistral API error", "backend": stream_failure(exc, ProviderStreamError)}
             ) from exc
         # N8: the answer.
         parts = _attr(result, "parts")
