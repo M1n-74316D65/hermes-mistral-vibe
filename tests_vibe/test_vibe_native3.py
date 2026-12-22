@@ -614,7 +614,7 @@ class VibeNative3Test(unittest.TestCase):
                 self.assertNotIn(marker, text)
 
     def test_conversion_table(self):
-        """V5 (N5 step 4, F8): the 13 conversion cases give the measured protocol messages."""
+        """V5 (N5 step 4, F8): the 17 conversion cases give the measured protocol messages."""
         cases = [
             ("user_text",
              [{"role": "user", "content": "Reply with OK."}],
@@ -1173,6 +1173,40 @@ class VibeNative3Test(unittest.TestCase):
         updates = asyncio.run(main())
         self.assertEqual(updates, [])
         self.assertEqual(self.credentials.rejects, [])
+
+    def test_models_extension_returns_effective_context_and_vision(self):
+        self.assertEqual(VNC.MODELS_METHOD, "hermes/v1/models")
+        self.assertEqual(VNC.effective_context_length(1_048_576, 400_000), 400_000)
+        self.assertEqual(VNC.effective_context_length(262_144, None), 262_144)
+        self.assertIsNone(VNC.effective_context_length(None, None))
+        self.assertIsNone(VNC.effective_context_length(True, False))
+        self.assertEqual(VNC.effective_context_length(0, 400_000), 400_000)
+        models = [
+            SimpleNamespace(alias="m-capped", max_context_length=1_048_576,
+                            auto_compact_threshold=400_000, supports_images=True, requires=None),
+            SimpleNamespace(alias="m-raw", max_context_length=262_144,
+                            auto_compact_threshold=None, supports_images=False, requires=None),
+            SimpleNamespace(alias="m-none", max_context_length=None,
+                            auto_compact_threshold=None, supports_images=0, requires=None),
+            SimpleNamespace(alias="m-locked", max_context_length=128_000,
+                            auto_compact_threshold=None, supports_images=True, requires="pro"),
+            SimpleNamespace(alias="", max_context_length=128_000,
+                            auto_compact_threshold=None, supports_images=False, requires=None),
+        ]
+        self.agent.sessions["s1"] = SimpleNamespace(
+            id="s1",
+            app_server=SimpleNamespace(
+                resources=SimpleNamespace(
+                    config=SimpleNamespace(current=SimpleNamespace(models=models)))),
+        )
+        result = asyncio.run(self.agent.ext_method(VNC.MODELS_METHOD, {"sessionId": "s1"}))
+        self.assertEqual(result, {
+            "models": [
+                {"id": "m-capped", "contextLength": 400_000, "supportsImages": True},
+                {"id": "m-raw", "contextLength": 262_144, "supportsImages": False},
+                {"id": "m-none", "contextLength": None, "supportsImages": False},
+            ]
+        })
 
 
 if __name__ == "__main__":

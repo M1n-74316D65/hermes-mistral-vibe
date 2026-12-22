@@ -9,6 +9,7 @@ from time import monotonic
 from types import SimpleNamespace as NS
 
 METHOD = "_hermes/v1/complete"
+MODELS_METHOD = "_hermes/v1/models"
 FIRST_TOKEN_ENV = "MISTRAL_ACP_FIRST_TOKEN_TIMEOUT"
 IDLE_ENV = "MISTRAL_ACP_IDLE_TIMEOUT"
 STALL_MARGIN = 5.0  # lets Vibe report its own timeout first
@@ -67,6 +68,33 @@ def offered_models(session, disabled=None):
             label = name
         rows.append({"id": value, "label": label})
     return rows
+
+
+def parse_model_metadata(payload):
+    """Validate _hermes/v1/models output into {id: {"contextLength": int|None, "supportsImages": bool}}.
+
+    Pure: never raises on JSON-shaped input and stops reading once OFFERED_LIMIT models are kept.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    models = payload.get("models")
+    if not isinstance(models, list):
+        return {}
+    result = {}
+    for entry in models:
+        if len(result) >= OFFERED_LIMIT:
+            break
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not _MODEL_NAME.fullmatch(model_id) or model_id in result:
+            continue
+        raw_ctx = entry.get("contextLength")
+        ctx = (raw_ctx if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool)
+               and 1024 <= raw_ctx <= 10_000_000 else None)
+        raw_img = entry.get("supportsImages")
+        result[model_id] = {"contextLength": ctx, "supportsImages": raw_img if isinstance(raw_img, bool) else False}
+    return result
 
 
 def repair_launcher(command, default):

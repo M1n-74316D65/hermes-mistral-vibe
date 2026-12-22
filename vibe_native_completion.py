@@ -9,6 +9,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 METHOD = "hermes/v1/complete"
+MODELS_METHOD = "hermes/v1/models"
 
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
@@ -174,6 +175,13 @@ def resolve_affinity(params):
     if isinstance(value, str) and _AFFINITY.fullmatch(value):
         return value
     return None
+
+
+def effective_context_length(max_ctx, compact):
+    """Return the smaller positive non-bool integer among max_ctx and compact, else None."""
+    values = [v for v in (max_ctx, compact)
+              if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+    return min(values) if values else None
 
 
 def call_type_for(rows):
@@ -615,7 +623,39 @@ def install(agent_class):
                 "finishReason": {"stop": "stop", "length": "length", "content_filter": "content_filter",
                                  "tool_call": "tool_calls"}.get(finish)}
 
+    async def list_models(agent, params):
+        session = agent._get_session(params.get("sessionId"))
+        app_server = _attr(session, "app_server")
+        resources = _attr(app_server, "resources")
+        config_mgr = _attr(resources, "config")
+        current = _attr(config_mgr, "current")
+        models = _attr(current, "models")
+        rows = []
+        for entry in models:
+            if getattr(entry, "requires", None) is not None:
+                continue
+            alias = getattr(entry, "alias", None)
+            if not isinstance(alias, str) or not alias:
+                continue
+            max_ctx = getattr(entry, "max_context_length", None)
+            compact = getattr(entry, "auto_compact_threshold", None)
+            supports_images = getattr(entry, "supports_images", False)
+            rows.append({
+                "id": alias,
+                "contextLength": effective_context_length(max_ctx, compact),
+                "supportsImages": bool(supports_images),
+            })
+        return {"models": rows}
+
     async def extension(self, method, params):
+        if method == MODELS_METHOD:
+            try:
+                return await list_models(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes model listing failed ({type(exc).__name__})"}) from exc
         if method != METHOD:
             if original_extension is None:
                 raise RequestError.method_not_found(f"_{method}")

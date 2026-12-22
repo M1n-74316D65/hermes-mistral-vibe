@@ -343,6 +343,51 @@ class OfferedModelsTest(unittest.TestCase):
         self.assertEqual(text.count(PARAGRAPH_25), 1)
         self.assertEqual(text.count(PARAGRAPH_27), 1)
 
+    def test_parse_model_metadata_validates_bounds_and_limit(self):
+        self.assertEqual(native.MODELS_METHOD, "_hermes/v1/models")
+        for bad in (None, [], "str", 123, {}, {"models": "not-a-list"}, {"models": None}):
+            with self.subTest(bad=bad):
+                self.assertEqual(native.parse_model_metadata(bad), {})
+        payload = {
+            "models": [
+                "not-a-dict",
+                {"id": "", "contextLength": 100_000, "supportsImages": True},
+                {"id": "bad id", "contextLength": 100_000, "supportsImages": True},
+                {"id": "m-valid", "contextLength": 512_000, "supportsImages": True},
+                {"id": "m-valid", "contextLength": 999_999, "supportsImages": False},
+                {"id": "m-min", "contextLength": 1024, "supportsImages": False},
+                {"id": "m-max", "contextLength": 10_000_000, "supportsImages": "yes"},
+                {"id": "m-too-low", "contextLength": 1023, "supportsImages": True},
+                {"id": "m-too-high", "contextLength": 10_000_001},
+                {"id": "m-bool", "contextLength": True},
+                {"id": "m-str", "contextLength": "200000"},
+                {"id": "m-neg", "contextLength": -5000},
+                {"id": "m-zero", "contextLength": 0},
+                {"id": "m-none", "contextLength": None},
+            ]
+        }
+        parsed = native.parse_model_metadata(payload)
+        self.assertEqual(parsed, {
+            "m-valid": {"contextLength": 512_000, "supportsImages": True},
+            "m-min": {"contextLength": 1024, "supportsImages": False},
+            "m-max": {"contextLength": 10_000_000, "supportsImages": False},
+            "m-too-low": {"contextLength": None, "supportsImages": True},
+            "m-too-high": {"contextLength": None, "supportsImages": False},
+            "m-bool": {"contextLength": None, "supportsImages": False},
+            "m-str": {"contextLength": None, "supportsImages": False},
+            "m-neg": {"contextLength": None, "supportsImages": False},
+            "m-zero": {"contextLength": None, "supportsImages": False},
+            "m-none": {"contextLength": None, "supportsImages": False},
+        })
+        many = [{"id": f"model-{i}", "contextLength": 8192, "supportsImages": False}
+                for i in range(native.OFFERED_LIMIT + 5)]
+        many.append(Trap())
+        capped = native.parse_model_metadata({"models": many})
+        self.assertEqual(len(capped), native.OFFERED_LIMIT)
+        self.assertIn("model-0", capped)
+        self.assertIn(f"model-{native.OFFERED_LIMIT - 1}", capped)
+        self.assertNotIn(f"model-{native.OFFERED_LIMIT}", capped)
+
 
 if __name__ == "__main__":
     unittest.main()

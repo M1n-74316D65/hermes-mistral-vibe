@@ -128,6 +128,19 @@ class ContractCatalogTest(VibeContractCase):
                          [{"id": "mistral-large-4-0", "label": "Mistral Large 4"}])
         self.assertIs(type(self.fake), fake_mistral.FakeMistral)
 
+    def test_models_extension_returns_metadata(self):
+        self.start_with_catalog(fake_catalog.REAL7)
+        self.session_new()
+        answer, _ = self.call("_hermes/v1/models", {"sessionId": self.session_id})
+        self.assertNotIn("error", answer)
+        meta = native.parse_model_metadata(answer.get("result"))
+        self.assertIn("mistral-large-4-0", meta)
+        entry = meta["mistral-large-4-0"]
+        self.assertIsInstance(entry["supportsImages"], bool)
+        if entry["contextLength"] is not None:
+            self.assertGreaterEqual(entry["contextLength"], 1024)
+            self.assertLessEqual(entry["contextLength"], 10_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

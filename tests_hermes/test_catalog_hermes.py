@@ -645,8 +645,10 @@ class DiscoverTest(FakeAgentCase):
                 self.assertEqual(stream.attached, [])
                 if mode != "missing":
                     methods = self.methods(record)
-                    self.assertEqual(methods, ["initialize", "session/new"][:len(methods)])
-                    self.assertEqual(methods, [] if mode == "exit" else ["initialize", "session/new"])
+                    expected_methods = (["initialize", "session/new", "_hermes/v1/models"]
+                                        if mode == "real7" else ["initialize", "session/new"])
+                    self.assertEqual(methods, expected_methods[:len(methods)])
+                    self.assertEqual(methods, [] if mode == "exit" else expected_methods)
                     self.assert_gone(record)
 
     def test_discover_ends_the_process_when_filtering_raises(self):
@@ -713,7 +715,8 @@ class DiscoverTest(FakeAgentCase):
                         plugin._STREAM.reset(token)
                     self.assertEqual(result, expected)
                     self.assertEqual(seen, [(plugin.DISCOVERY_TIMEOUT, False, None)])
-                    self.assertEqual(sent, [])
+                    self.assertEqual(sent, [(("_hermes/v1/models", {"sessionId": "s-1"}), {})]
+                                     if expected is not None else [])
 
     def test_turn_never_discovers(self):
         discover_patcher = patch.object(plugin, "_discover", self.recorder)
@@ -817,7 +820,7 @@ class DiscoverTest(FakeAgentCase):
         self.assertGreaterEqual(len(methods), 2)
         for line in methods:
             with self.subTest(line=line):
-                self.assertIn(line, ("initialize", "session/new"))
+                self.assertIn(line, ("initialize", "session/new", "_hermes/v1/models"))
         self.assert_gone(record)
 
     def test_nothing_logged_or_written(self):
@@ -942,6 +945,53 @@ class RefusalTest(CatalogCase):
                                              {"sessionId": "s-1", "configId": "model",
                                               "value": "mistral-5-0-flash"})])
         self.assertEqual(self.calls, [])
+
+
+class DynamicContextTest(CatalogCase):
+    def test_dynamic_context_length_used_and_falls_back_to_static(self):
+        profile = plugin.MistralACPProfile(
+            name=PROFILE_NAME, api_mode="chat_completions", display_name="d",
+            description="d", signup_url="https://example.com/", base_url=BASE_URL,
+        )
+        session_answer = {
+            "sessionId": "s-dyn",
+            "configOptions": [{"id": "model", "currentValue": "mistral-6-0-ultra", "options": [
+                {"value": "mistral-large-4-0", "name": "Mistral Large 4"},
+                {"value": "mistral-6-0-ultra", "name": "Mistral 6 Ultra"},
+            ]}],
+        }
+        meta_response = {"models": [
+            {"id": "mistral-6-0-ultra", "contextLength": 512_000, "supportsImages": True},
+        ]}
+
+        @contextlib.contextmanager
+        def fake_session(transport, timeout_seconds, *, allow_file_requests=True):
+            def request(method, params):
+                if isinstance(meta_response, Exception):
+                    raise meta_response
+                return meta_response
+
+            yield session_answer, request
+
+        with (
+            patch.object(plugin, "_discover", REAL_DISCOVER),
+            patch.object(plugin.VibeTransport, "_session", fake_session),
+        ):
+            profile.invalidate_catalog_cache()
+            rows = profile.discover_models()
+            self.assertEqual([r["id"] for r in rows], ["mistral-large-4-0", "mistral-6-0-ultra"])
+            self.assertEqual(profile.get_model_context_length("mistral-6-0-ultra"), 512_000)
+            self.assertEqual(profile.get_model_context_length("mistral-large-4-0"), 400_000)
+
+            profile.invalidate_catalog_cache()
+            self.assertIsNone(profile.get_model_context_length("mistral-6-0-ultra"))
+            self.assertEqual(profile.get_model_context_length("mistral-large-4-0"), 400_000)
+
+            meta_response = RuntimeError("Method not found (-32601)")
+            rows = profile.discover_models()
+            self.assertEqual([r["id"] for r in rows], ["mistral-large-4-0", "mistral-6-0-ultra"])
+            self.assertIsNone(profile.get_model_context_length("mistral-6-0-ultra"))
+            self.assertEqual(profile.get_model_context_length("mistral-large-4-0"), 400_000)
 
 
 if __name__ == "__main__":

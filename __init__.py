@@ -40,6 +40,8 @@ DISCOVERY_TTL = 600.0
 DISCOVERY_RETRY = 60.0
 _DISCOVERY_LOCK = threading.Lock()
 _DISCOVERED = {}
+_DISCOVERED_CONTEXTS = {}
+_LAST_CONTEXTS = threading.local()
 
 
 def _load_sibling(name):
@@ -152,18 +154,28 @@ def _discover():
     """The models one short Vibe session offers, as a tuple of `offered_models` rows, or None.
 
     Builds the plugin's own transport, opens one ACP session within DISCOVERY_TIMEOUT (initialize then
-    session/new only; this sends no request of its own) and reads the model list of the session/new
-    answer. The process is ended before this returns, on success, error and timeout. _STREAM is None
-    while it runs, so a discovery never attaches its process to a live stream, and the caller's value is
-    back afterwards. Any exception, an empty result, or the one built-in default model Vibe offers
-    without a catalog give None. Nothing holding an id, a label, an error text or stderr is logged: at
-    most one DEBUG line names the exception's class.
+    session/new only; this sends no request of its own except best-effort model metadata) and reads the
+    model list of the session/new answer. The process is ended before this returns, on success, error and
+    timeout. _STREAM is None while it runs, so a discovery never attaches its process to a live stream,
+    and the caller's value is back afterwards. Any exception, an empty result, or the one built-in default
+    model Vibe offers without a catalog give None. Nothing holding an id, a label, an error text or stderr
+    is logged: at most one DEBUG line names the exception's class.
     """
+    _LAST_CONTEXTS.value = {}
     token = _STREAM.set(None)
+    contexts = {}
     try:
         transport = VibeTransport()
-        with transport._session(DISCOVERY_TIMEOUT, allow_file_requests=False) as (session, _request):
+        with transport._session(DISCOVERY_TIMEOUT, allow_file_requests=False) as (session, request):
             rows = _native.offered_models(session, transport.model_entry_disabled)
+            if rows and not (len(rows) == 1 and rows[0]['id'] == VIBE_DEFAULT_MODEL):
+                try:
+                    raw_meta = request(_native.MODELS_METHOD, {'sessionId': session['sessionId']})
+                    parsed_meta = _native.parse_model_metadata(raw_meta)
+                    contexts = {mid: meta['contextLength'] for mid, meta in parsed_meta.items()
+                                if meta['contextLength'] is not None}
+                except Exception as exc:
+                    _native.log.debug('Vibe model metadata failed (%s)', type(exc).__name__)
     except Exception as exc:
         _native.log.debug('Vibe model discovery failed (%s)', type(exc).__name__)
         return None
@@ -171,6 +183,7 @@ def _discover():
         _STREAM.reset(token)
     if not rows or (len(rows) == 1 and rows[0]['id'] == VIBE_DEFAULT_MODEL):
         return None
+    _LAST_CONTEXTS.value = contexts
     return tuple(rows)
 
 
@@ -204,6 +217,15 @@ class MistralACPProfile(ProviderProfile):
 
     def get_model_context_length(self, model):
         if isinstance(model, str):
+            try:
+                home = _native._pool_home()
+            except Exception:
+                home = None
+            if home is not None:
+                with _DISCOVERY_LOCK:
+                    ctx = _DISCOVERED_CONTEXTS.get(home, {}).get(model)
+                if ctx is not None:
+                    return ctx
             return CONTEXT_LENGTHS.get(model)
         return None
 
@@ -227,8 +249,13 @@ class MistralACPProfile(ProviderProfile):
             entry = _DISCOVERED.get(home)
             if entry is None or time.monotonic() - entry[0] >= (
                     DISCOVERY_RETRY if entry[1] is None else DISCOVERY_TTL):
+                _LAST_CONTEXTS.value = {}
                 result = _discover()
                 _DISCOVERED[home] = (time.monotonic(), result)
+                if result is None:
+                    _DISCOVERED_CONTEXTS.pop(home, None)
+                else:
+                    _DISCOVERED_CONTEXTS[home] = dict(getattr(_LAST_CONTEXTS, 'value', None) or {})
             else:
                 result = entry[1]
         if result is None:
@@ -247,6 +274,7 @@ class MistralACPProfile(ProviderProfile):
         """Empty the memo under the lock, so the next picker asks Vibe again."""
         with _DISCOVERY_LOCK:
             _DISCOVERED.clear()
+            _DISCOVERED_CONTEXTS.clear()
 
 
 register_provider(MistralACPProfile(
