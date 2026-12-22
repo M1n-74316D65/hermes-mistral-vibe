@@ -63,10 +63,130 @@ class PoolTest(unittest.TestCase):
             self.assertEqual([m for m, _ in cold.requests], ['initialize', 'session/new'])
         with self.pool.lease(('profile', 'model'), Worker, monotonic() + 2, None) as warm:
             self.assertIs(warm, cold)
-            # Same process (no respawn), but a clean session so no conversation
-            # state carries over and the prompt prefix stays cacheable.
+            # Same process (no respawn), initialized once, with a clean session
+            # so no conversation state carries over and the prompt prefix stays cacheable.
             self.assertEqual([m for m, _ in warm.requests],
-                             ['initialize', 'session/new', 'session/close', 'initialize', 'session/new'])
+                             ['initialize', 'session/new', 'session/close', 'session/new'])
+
+    def test_reused_worker_dying_on_session_new_recovers_with_cold_worker(self):
+        for exc in (RuntimeError('pipe closed'), TimeoutError('timed out'), OSError('broken pipe')):
+            with self.subTest(exc=type(exc).__name__):
+                pool = Pool(limit=2)
+                self.addCleanup(pool.close)
+                stale = Worker()
+                fresh = Worker()
+                created = iter([stale, fresh])
+                create_calls = 0
+
+                def create():
+                    nonlocal create_calls
+                    create_calls += 1
+                    return next(created)
+
+                with pool.lease(('profile', 'model'), create, monotonic() + 1, None) as first:
+                    self.assertIs(first, stale)
+                    self.assertEqual(first.leases, 1)
+
+                orig_request = stale.request
+
+                def fail_session_new(method, params, *, deadline):
+                    if method == 'session/new':
+                        stale.requests.append((method, deadline))
+                        raise exc
+                    return orig_request(method, params, deadline=deadline)
+
+                stale.request = fail_session_new
+                with pool.lease(('profile', 'model'), create, monotonic() + 2, None) as second:
+                    self.assertIs(second, fresh)
+                    self.assertEqual(second.leases, 1)
+                self.assertEqual(create_calls, 2)
+                self.assertTrue(stale.closed)
+                self.assertFalse(fresh.closed)
+                self.assertEqual([m for m, _ in stale.requests],
+                                 ['initialize', 'session/new', 'session/close', 'session/new'])
+                self.assertEqual([m for m, _ in fresh.requests],
+                                 ['initialize', 'session/new', 'session/close'])
+                self.assertIs(pool.idle[('profile', 'model')], fresh)
+
+    def test_cold_worker_failing_on_session_new_is_not_retried(self):
+        created = []
+
+        def create():
+            w = Worker()
+            orig_request = w.request
+
+            def fail_session_new(method, params, *, deadline):
+                if method == 'session/new':
+                    w.requests.append((method, deadline))
+                    raise RuntimeError('session/new failed')
+                return orig_request(method, params, deadline=deadline)
+
+            w.request = fail_session_new
+            created.append(w)
+            return w
+
+        with self.assertRaisesRegex(RuntimeError, 'session/new failed'):
+            with self.pool.lease(('profile', 'model'), create, monotonic() + 1, None):
+                self.fail('should not yield a failed cold worker')
+        self.assertEqual(len(created), 1)
+        self.assertTrue(created[0].closed)
+        self.assertNotIn(('profile', 'model'), self.pool.idle)
+
+    def test_reused_worker_recovery_respects_closed_stream(self):
+        class Stream:
+            def __init__(self, *, close_on_detach=False, close_on_second_attach=False):
+                self.close_on_detach = close_on_detach
+                self.close_on_second_attach = close_on_second_attach
+                self.attaches = 0
+                self.detaches = 0
+
+            def attach(self, cancel):
+                self.attaches += 1
+                if self.close_on_second_attach and self.attaches == 2:
+                    cancel()
+
+            def detach(self):
+                self.detaches += 1
+                if self.close_on_detach:
+                    return False
+                if self.close_on_second_attach and self.attaches >= 2:
+                    return False
+                return True
+
+        for mode in ('close_on_detach', 'close_on_second_attach'):
+            with self.subTest(mode=mode):
+                pool = Pool(limit=2)
+                self.addCleanup(pool.close)
+                stale = Worker()
+                fresh = Worker()
+                created = []
+
+                def create():
+                    w = stale if not created else fresh
+                    created.append(w)
+                    return w
+
+                with pool.lease('k', create, monotonic() + 1, None):
+                    pass
+
+                def fail_session_new(method, params, *, deadline):
+                    stale.requests.append((method, deadline))
+                    raise RuntimeError('stale dead')
+
+                stale.request = fail_session_new
+                stream = Stream(**{mode: True})
+                with self.assertRaisesRegex(RuntimeError, 'stale dead'):
+                    with pool.lease('k', create, monotonic() + 2, stream):
+                        self.fail('should not yield when stream is closed')
+                self.assertTrue(stale.closed)
+                self.assertNotIn('k', pool.idle)
+                if mode == 'close_on_detach':
+                    self.assertEqual(len(created), 1)
+                    self.assertEqual(stream.detaches, 1)
+                else:
+                    self.assertEqual(len(created), 2)
+                    self.assertTrue(fresh.closed)
+                    self.assertEqual(fresh.requests, [])
 
     def test_idle_expiration_closes_only_the_current_idle_worker(self):
         self.assertEqual(self.pool.idle_seconds, 3600)

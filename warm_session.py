@@ -53,6 +53,7 @@ _TIMEOUT_NAMES = ('total', 'firstToken', 'idle')
 
 class Worker:
     answered = False  # True once a request read a line Vibe wrote on stdout
+    initialized = False  # True once initialize succeeded for this worker
 
     def __init__(self, owner):
         self.owner = owner
@@ -227,6 +228,7 @@ class Pool:
         worker = None
         session_id = None
         good = False
+        attached = False
         started = monotonic()
         try:
             with self.lock:
@@ -242,16 +244,44 @@ class Pool:
             worker.leases = getattr(worker, 'leases', 0) + 1
             if stream is not None:
                 stream.attach(worker.abort)
+                attached = True
+
             # Fresh ACP session per lease: the process stays warm (no re-import, no
-            # re-spawn) but no conversation state carries between turns, so the
-            # prompt prefix stays byte-identical and server-side caching still hits.
-            worker.request('initialize', _INIT, deadline=deadline)
-            worker.session = worker.request('session/new', {
-                'cwd': worker.owner._acp_cwd, 'mcpServers': [],
-            }, deadline=deadline)
-            if not (worker.session or {}).get('sessionId'):
-                raise RuntimeError('Vibe ACP did not return a session ID')
-            session_id = worker.session['sessionId']
+            # re-spawn) and initialized once, with no conversation state carrying between
+            # turns so the prompt prefix stays byte-identical and server-side caching still hits.
+            def _open_session(w):
+                if not getattr(w, 'initialized', False):
+                    w.request('initialize', _INIT, deadline=deadline)
+                    w.initialized = True
+                w.session = w.request('session/new', {
+                    'cwd': w.owner._acp_cwd, 'mcpServers': [],
+                }, deadline=deadline)
+                if not (w.session or {}).get('sessionId'):
+                    raise RuntimeError('Vibe ACP did not return a session ID')
+                return w.session['sessionId']
+
+            try:
+                session_id = _open_session(worker)
+            except (RuntimeError, TimeoutError, OSError) as exc:
+                if not reused or isinstance(exc, VibeNotStarted):
+                    raise
+                if stream is not None:
+                    attached = False
+                    if not stream.detach():
+                        raise
+                worker.close()
+                worker = None
+                reused = False
+                worker = create()
+                worker.leases = 1
+                if stream is not None:
+                    stream.attach(worker.abort)
+                    attached = True
+                    code = worker.proc.poll()
+                    if getattr(stream, '_closed', False) or (code is not None and code != LAUNCH_REFUSED):
+                        worker.abort()
+                        raise
+                session_id = _open_session(worker)
             log_ready('reused' if reused else 'started', started)
             yield worker
             good = True
@@ -259,7 +289,7 @@ class Pool:
             try:
                 if worker is not None:
                     # Detach atomically before another request can borrow the child.
-                    if stream is not None:
+                    if stream is not None and attached:
                         good = stream.detach() and good
                     reusable = False
                     try:

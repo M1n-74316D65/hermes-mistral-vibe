@@ -238,7 +238,7 @@ class SessionCloseTest(LifecycleCase):
             self.assertIs(self.run_lease(pool, worker, body=lambda leased: seen.append(dict(leased.session))), None)
         self.assertEqual(seen, [{'sessionId': 's1'}, {'sessionId': 's2'}, {'sessionId': 's3'}])
         self.assertEqual(self.close_params(worker), [{'sessionId': 's1'}, {'sessionId': 's2'}, {'sessionId': 's3'}])
-        self.assertEqual(self.methods(worker), ['initialize', 'session/new', 'session/close'] * 3)
+        self.assertEqual(self.methods(worker), ['initialize'] + ['session/new', 'session/close'] * 3)
         self.assertIs(pool.idle[KEY], worker)
 
     def test_close_uses_the_session_id_of_the_lease(self):
@@ -595,7 +595,7 @@ class RecycleTest(LifecycleCase):
         self.assertEqual(counts, [1, 2, 3])
         self.assertTrue(first.closed)
         self.assertNotIn(KEY, pool.idle)
-        self.assertEqual(self.methods(first), ['initialize', 'session/new', 'session/close'] * 3)
+        self.assertEqual(self.methods(first), ['initialize'] + ['session/new', 'session/close'] * 3)
         with pool.lease(KEY, create, warm_session.monotonic() + 60, None) as worker:
             self.assertEqual(worker.leases, 1)
         self.assertEqual(len(created), 2)
