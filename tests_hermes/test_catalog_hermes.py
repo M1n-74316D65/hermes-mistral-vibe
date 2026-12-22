@@ -515,7 +515,7 @@ class ProfileShapeTest(CatalogCase):
         self.assertEqual(REGISTERED.process_command, plugin.VibeTransport.default_command)
         self.assertTrue(REGISTERED.process_command.endswith("vibe-acp-local"))
         self.assertEqual(REGISTERED.process_args, ("--hermes-native",))
-        self.assertEqual(REGISTERED.login_args, ("--setup",))
+        self.assertEqual(REGISTERED.login_args, ("--sign-in",))
         self.assertIs(REGISTERED.supports_health_check, False)
         self.assertIs(REGISTERED.supports_vision, False)
         self.assertIs(REGISTERED.supports_streaming, True)

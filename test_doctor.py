@@ -81,6 +81,7 @@ class LauncherDoctorTest(unittest.TestCase):
         self.assertEqual(
             result.stdout,
             f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)\n"
+            "check vibe-home: ~/.vibe (Vibe default)\n"
             f"FAIL vibe-python: not found at {self.tool}/mistral-vibe/bin/python\n",
         )
         self.assertEqual(result.stderr, "")
@@ -97,6 +98,7 @@ class LauncherDoctorTest(unittest.TestCase):
         self.assertEqual(
             result.stdout,
             f"check uv-tool-dir: {self.tool} (uv tool dir)\n"
+            "check vibe-home: ~/.vibe (Vibe default)\n"
             f"FAIL vibe-python: not found at {self.tool}/mistral-vibe/bin/python\n",
         )
         self.assertEqual(result.stderr, "")
@@ -114,6 +116,7 @@ class LauncherDoctorTest(unittest.TestCase):
         self.assertEqual(
             result.stdout,
             f"check uv-tool-dir: {tool_root} (default)\n"
+            "check vibe-home: ~/.vibe (Vibe default)\n"
             f"FAIL vibe-python: not found at {tool_root}/mistral-vibe/bin/python\n",
         )
 
@@ -126,6 +129,7 @@ class LauncherDoctorTest(unittest.TestCase):
         self.assertEqual(
             result.stdout,
             f"check uv-tool-dir: {tool_root} (default)\n"
+            "check vibe-home: ~/.vibe (Vibe default)\n"
             f"FAIL vibe-python: not found at {tool_root}/mistral-vibe/bin/python\n",
         )
 
@@ -142,6 +146,7 @@ class LauncherDoctorTest(unittest.TestCase):
         self.assertEqual(
             result.stdout,
             f"check uv-tool-dir: {tool_root} (default)\n"
+            "check vibe-home: ~/.vibe (Vibe default)\n"
             f"FAIL vibe-python: not found at {tool_root}/mistral-vibe/bin/python\n",
         )
 
@@ -152,12 +157,13 @@ class LauncherDoctorTest(unittest.TestCase):
                 result = self.run_launcher(args, env)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
-                self.assertEqual(result.stderr, OLD_MESSAGE)
+                self.assertEqual(result.stderr, f"Vibe not found at {self.tool}/mistral-vibe/bin/python (UV_TOOL_DIR)\n")
 
     def test_exec_lines(self):
         write_script(self.tool / "mistral-vibe" / "bin" / "python", FAKE_PYTHON)
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "UV_TOOL_DIR": str(self.tool)}
-        doctor_stdout = f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)\n-I\n{ROOT}/doctor.py\n"
+        doctor_stdout = (f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)\ncheck vibe-home: ~/.vibe (Vibe default)\n"
+                         f"-I\n{ROOT}/doctor.py\n")
         cases = [
             (["--doctor"], doctor_stdout),
             (["--doctor", "--extra", "x"], doctor_stdout),

@@ -36,8 +36,9 @@ INFO = [f"INFO sign-in-url: {URL}", f"INFO sign-in-expires: {EXPIRES}"]
 FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status": STATUS_OK}
 # sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n"):
 # r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines;
-# r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7).
-DIAGNOSE_SHA256 = "eb34b376d800d333203a093466a0baac898747344a43bb58f3b32207abaff6d0"
+# r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7); r14 adds the `check vibe-home`
+# line and its explanation, and names `plugin default` among the sources.
+DIAGNOSE_SHA256 = "8d58d6c481d5ca5133d43544a5eac5a0e307b4efb49281d246f350312b089cbd"
 FAKE_AGENT = r'''import atexit
 import json
 import logging

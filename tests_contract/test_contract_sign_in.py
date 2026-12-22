@@ -89,19 +89,20 @@ class SignInContractCase(VibeContractCase):
         return result, started
 
     def assert_sign_in_report(self, result, started, last):
-        """The seven report lines: launcher check, the three doctor checks, the two INFO lines, `last`."""
+        """The eight report lines: the two launcher checks, the three doctor checks, the two INFO lines, `last`."""
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 8)
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} (UV_TOOL_DIR)")
-        self.assertTrue(lines[1].startswith(PYTHON_PREFIX))
-        self.assertEqual(os.path.realpath(lines[1][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
-        self.assertEqual(lines[2:5], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 22 of 22 present",
+        self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
+        self.assertTrue(lines[2].startswith(PYTHON_PREFIX))
+        self.assertEqual(os.path.realpath(lines[2][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
+        self.assertEqual(lines[3:6], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 22 of 22 present",
                                       f"INFO sign-in-url: {self.fake.base_url}/vibe/sign-in/p1?challenge=abc"])
-        match = EXPIRES_LINE.fullmatch(lines[5])
+        match = EXPIRES_LINE.fullmatch(lines[6])
         self.assertIsNotNone(match)
         self.assertGreaterEqual(utc(match.group(1)), started + datetime.timedelta(minutes=9))
         self.assertLessEqual(utc(match.group(1)), started + datetime.timedelta(minutes=11))
-        self.assertEqual(lines[6], last)
+        self.assertEqual(lines[7], last)
         self.assertTrue(result.stdout.endswith("\n"))
         self.assertEqual(result.stderr, "")
         self.assertNotIn(KEY, result.stdout + result.stderr)

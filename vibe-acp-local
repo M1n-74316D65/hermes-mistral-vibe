@@ -1,18 +1,38 @@
 #!/bin/sh
 set -eu
+# The plugin's own data folder: $XDG_DATA_HOME when it is an absolute path, else $HOME/.local/share when
+# HOME is one, else none. Read once, never evaluated.
+data_root=
+case ${XDG_DATA_HOME:-} in
+    /*)
+        data_root=$XDG_DATA_HOME/hermes-mistral-acp
+        ;;
+    *)
+        case ${HOME:-} in
+            /*)
+                data_root=$HOME/.local/share/hermes-mistral-acp
+                ;;
+        esac
+        ;;
+esac
 tool_root=${MISTRAL_ACP_VIBE_TOOL_DIR:-}
 tool_source=MISTRAL_ACP_VIBE_TOOL_DIR
 case $tool_root in
     "")
-        tool_root=${UV_TOOL_DIR:-}
-        tool_source=UV_TOOL_DIR
-        if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
-            tool_root=$(uv tool dir 2>/dev/null) || tool_root=
-            tool_source='uv tool dir'
-        fi
-        if [ -z "$tool_root" ]; then
-            tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
-            tool_source=default
+        if [ -n "$data_root" ] && [ -x "$data_root/tools/mistral-vibe/bin/python" ]; then
+            tool_root=$data_root/tools
+            tool_source='plugin default'
+        else
+            tool_root=${UV_TOOL_DIR:-}
+            tool_source=UV_TOOL_DIR
+            if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
+                tool_root=$(uv tool dir 2>/dev/null) || tool_root=
+                tool_source='uv tool dir'
+            fi
+            if [ -z "$tool_root" ]; then
+                tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
+                tool_source=default
+            fi
         fi
         ;;
     /*)
@@ -26,24 +46,59 @@ case $tool_root in
         exit 1
         ;;
 esac
+# The Vibe home: MISTRAL_ACP_VIBE_HOME, else an inherited VIBE_HOME, else the plugin's own folder for
+# the plugin's own Vibe, else Vibe's default (~/.vibe). The launcher exports VIBE_HOME for Vibe's process only.
+home_root=${MISTRAL_ACP_VIBE_HOME:-}
+home_source=MISTRAL_ACP_VIBE_HOME
+case $home_root in
+    "")
+        if [ -n "${VIBE_HOME:-}" ]; then
+            home_root=$VIBE_HOME
+            home_source=VIBE_HOME
+        elif [ -n "$data_root" ] && { [ "$tool_source" = MISTRAL_ACP_VIBE_TOOL_DIR ] ||
+                [ "$tool_source" = 'plugin default' ]; }; then
+            home_root=$data_root/vibe-home
+            home_source='plugin default'
+            VIBE_HOME=$home_root
+            export VIBE_HOME
+        else
+            home_root='~/.vibe'
+            home_source='Vibe default'
+        fi
+        ;;
+    /*)
+        VIBE_HOME=$home_root
+        export VIBE_HOME
+        ;;
+    *)
+        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+            printf '%s\n' 'FAIL vibe-home: MISTRAL_ACP_VIBE_HOME is not an absolute path'
+            exit 1
+        fi
+        printf '%s\n' 'MISTRAL_ACP_VIBE_HOME is not an absolute path' >&2
+        exit 1
+        ;;
+esac
 vibe_python="$tool_root/mistral-vibe/bin/python"
 if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
     printf 'check uv-tool-dir: %s (%s)\n' "$tool_root" "$tool_source"
+    printf 'check vibe-home: %s (%s)\n' "$home_root" "$home_source"
     if [ ! -x "$vibe_python" ]; then
         printf 'FAIL vibe-python: not found at %s\n' "$vibe_python"
         exit 1
     fi
     if [ "$1" = "--sign-in" ]; then
+        # Vibe's device-code sign-in unless the user picked a flow.
+        if [ -z "${VIBE_CLI_OIDC_FLOW:-}" ]; then
+            VIBE_CLI_OIDC_FLOW=device
+            export VIBE_CLI_OIDC_FLOW
+        fi
         exec "$vibe_python" -I "$(dirname "$0")/doctor.py" --sign-in
     fi
     exec "$vibe_python" -I "$(dirname "$0")/doctor.py"
 fi
 if [ ! -x "$vibe_python" ]; then
-    if [ "$tool_source" = MISTRAL_ACP_VIBE_TOOL_DIR ]; then
-        printf 'Vibe not found at %s (MISTRAL_ACP_VIBE_TOOL_DIR)\n' "$vibe_python" >&2
-        exit 1
-    fi
-    printf '%s\n' 'Install Vibe with: uv tool install mistral-vibe==2.24.5' >&2
+    printf 'Vibe not found at %s (%s)\n' "$vibe_python" "$tool_source" >&2
     exit 1
 fi
 exec "$vibe_python" -I "$(dirname "$0")/vibe_session_model.py" "$@"

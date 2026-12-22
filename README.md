@@ -18,6 +18,7 @@ What the fork changes:
 - Bounds each call by the time windows listed under Timeouts, and reports a timeout to Hermes when one of these windows expired, not when one of Vibe's own stall limits ends a reply.
 - Makes `--hermes-native` a real switch between native and stock modes, based on Thorballer/hermes-mistral-acp#2 by kyoto-aircon.
 - Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor` and `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen).
+- Looks for the plugin's Vibe in a folder of the plugin's own, `~/.local/share/hermes-mistral-acp/tools`, before any uv tool, and gives that Vibe a sign-in folder of the plugin's own, `~/.local/share/hermes-mistral-acp/vibe-home`, as its `VIBE_HOME`, which the launcher sets for that Vibe alone; `MISTRAL_ACP_VIBE_TOOL_DIR` and `MISTRAL_ACP_VIBE_HOME` name other folders, and an install that set `VIBE_HOME` keeps it. `--sign-in` uses Vibe's device code unless `VIBE_CLI_OIDC_FLOW` says otherwise. When Vibe is not signed in, Hermes' message names `vibe-acp-local --sign-in`.
 - Keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.
 - Adds contract tests that run the real Vibe 3.2.7 wheel against a local fake Mistral server, and a GitHub Actions workflow.
 
@@ -43,7 +44,7 @@ python3.12 -m venv "$VIBE_TOOLS/mistral-vibe"
   -r "$HOME/.hermes/plugins/mistral-acp/ci/requirements-vibe.txt"
 ```
 
-The block installs the plugin first: `ci/requirements-vibe.txt` is a file of the installed plugin's folder (`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 3.2.7 in a virtual environment of its own, which leaves any `mistral-vibe` uv tool alone. Set `MISTRAL_ACP_VIBE_TOOL_DIR` to that folder (the absolute path, the folder that contains `mistral-vibe/bin/python`) in the environment Hermes runs in: the launcher reads it before Vibe starts, and Vibe itself does not receive it. Sign in with `./vibe-acp-local --sign-in` from the plugin's folder, with `MISTRAL_ACP_VIBE_TOOL_DIR` set in that shell too (see `## Machine without a screen`), rather than `vibe --setup`. Set `VIBE_HOME` too, in both places, to a folder of its own such as `$VIBE_TOOLS/vibe-home`: without it this Vibe reads and writes `~/.vibe`, which any other Vibe of the account also uses (`VIBE_HOME` reaches Vibe).
+The block installs the plugin first: `ci/requirements-vibe.txt` is a file of the installed plugin's folder (`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 3.2.7 in a virtual environment of its own, which leaves any `mistral-vibe` uv tool alone, in the folder where the launcher looks for Vibe before any uv tool, so that no variable is needed. When `XDG_DATA_HOME` is set to an absolute path, the launcher looks in `$XDG_DATA_HOME/hermes-mistral-acp/tools` instead: set `VIBE_TOOLS` to that folder in the block. To keep Vibe in another folder, set `MISTRAL_ACP_VIBE_TOOL_DIR` to it (the absolute path, the folder that contains `mistral-vibe/bin/python`) in the environment Hermes runs in and in the shell you sign in from: the launcher reads it before Vibe starts, and Vibe itself does not receive it. Sign in with `./vibe-acp-local --sign-in` from the plugin's folder (see `## Machine without a screen`), rather than `vibe --setup`. Vibe keeps its sign-in, settings and caches in `~/.local/share/hermes-mistral-acp/vibe-home` (`$XDG_DATA_HOME/hermes-mistral-acp/vibe-home` when `XDG_DATA_HOME` is set to an absolute path), which the launcher gives to this Vibe as `VIBE_HOME`, and to no other program started by Hermes. To keep it in another folder, set `MISTRAL_ACP_VIBE_HOME` to it (an absolute path), in both places. An install that set `VIBE_HOME` for this plugin keeps its sign-in: without `MISTRAL_ACP_VIBE_HOME` the launcher still uses `VIBE_HOME`. To stop other Vibe processes started from Hermes from receiving that folder, rename `VIBE_HOME` to `MISTRAL_ACP_VIBE_HOME`, or remove it when it names the default folder above, and restart Hermes. An install that set `MISTRAL_ACP_VIBE_TOOL_DIR` without `VIBE_HOME` kept its sign-in in `~/.vibe`; it now uses the default folder above: sign in again, or set `MISTRAL_ACP_VIBE_HOME` to the absolute path of that `~/.vibe`. A Vibe the launcher finds among uv tools (below) keeps its own sign-in in `~/.vibe`, which any other Vibe of the account also uses.
 
 On a machine with no other Vibe, `uv tool install mistral-vibe==3.2.7` then `vibe --setup` also work, but that command replaces any `mistral-vibe` uv tool already installed, and an update of that tool replaces 3.2.7. Prefer `./vibe-acp-local --sign-in`: `vibe --setup` may keep the sign-in in the system keychain, which the plugin's Vibe does not read.
 
@@ -61,13 +62,15 @@ From the plugin's folder, run `./vibe-acp-local --doctor`. It prints one line pe
 
 ```text
 check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
+check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.7 (validated)
 OK   internals: 22 of 22 present
 OK   sign-in: authenticated (os_keyring)
 ```
 
-- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`MISTRAL_ACP_VIBE_TOOL_DIR`, `UV_TOOL_DIR`, `uv tool dir` or `default`).
+- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`MISTRAL_ACP_VIBE_TOOL_DIR`, `plugin default`, `UV_TOOL_DIR`, `uv tool dir` or `default`).
+- `check vibe-home`: the folder this Vibe keeps its sign-in, settings and caches in, and how the launcher found it (`MISTRAL_ACP_VIBE_HOME`, `VIBE_HOME`, `plugin default`, or `Vibe default` for `~/.vibe`).
 - `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not installed in that folder, as a uv tool or as a `mistral-vibe` virtual environment.
 - `vibe-version`: the installed Vibe version, and whether this plugin validated it.
 - `internals`: every Vibe internal the plugin patches or calls. `FAIL` lists the missing ones.
@@ -79,10 +82,11 @@ The doctor reads no credential file and no keychain itself, and prints no secret
 
 To sign Vibe in on a Mac without a screen, run `./vibe-acp-local --sign-in` from the plugin's folder as the user Hermes runs as, for example over SSH. It runs the checks of `--doctor`, then prints a sign-in URL, the code to type there when Vibe signs in with a device code, and the expiry:
 
-Set `VIBE_CLI_OIDC_FLOW=device` in that shell first (the launcher lets that variable through to Vibe). Without it, Vibe 3.2.7 signs in with its browser flow: the URL sends the browser back to `http://127.0.0.1:8766` on the Mac that runs Vibe, so it only works with a browser on that same Mac, and Vibe cannot tell that you came in over SSH (the launcher passes no `SSH_*` variable to Vibe). With `device`, Vibe gives a URL and a code that any browser, on any device, can use.
+`--sign-in` uses Vibe's device-code sign-in (`VIBE_CLI_OIDC_FLOW=device`) unless `VIBE_CLI_OIDC_FLOW` is set in that shell (the launcher lets that variable through to Vibe). With `VIBE_CLI_OIDC_FLOW=browser`, Vibe 3.2.7 signs in with its browser flow: the URL sends the browser back to `http://127.0.0.1:8766` on the Mac that runs Vibe, so it only works with a browser on that same Mac, and Vibe cannot tell that you came in over SSH (the launcher passes no `SSH_*` variable to Vibe). With `device`, Vibe gives a URL and a code that any browser, on any device, can use.
 
 ```text
 check uv-tool-dir: /Users/you/.local/share/uv/tools (uv tool dir)
+check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/uv/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.7 (validated)
 OK   internals: 22 of 22 present
@@ -104,11 +108,11 @@ The launcher sets `VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1` for 
 
 ## Billing and the `--hermes-native` fallback
 
-Mistral's 2026-11-23 allowance change moves usage from third-party tools onto the monthly API allowance, while keeping "the use of Mistral harnesses via ACP with third-party tools" accepted. This plugin is that shape: the agent is Mistral's own `vibe-acp`, and the ACP client is Hermes.
+Mistral's billing documentation says that Pro and Team plans include "both Vibe usage and API usage, as two separate monthly allowances", and that "Usage made through non-Mistral products, such as third-party coding tools and harnesses, counts toward the API monthly usage." (https://docs.mistral.ai/admin/billing-usage/subscriptions, read on 2026-12-22). Hermes is not a Mistral product, so that sentence may apply to this plugin. Mistral's Vibe documentation, for its part, describes running Vibe in ACP-compatible clients (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides). Neither page says which allowance is charged when a non-Mistral ACP client drives `vibe-acp`, as Hermes does here (Vibe signs in and sends each request itself): this is not established, so measure it on your own account with the protocol below.
 
 The one place this plugin is **not** stock Vibe is `--hermes-native`, which bypasses Vibe's coding prompt and agent loop so Hermes owns the tool loop. Vibe still authenticates, still builds the request with its own backend and request builders, and still sends it — but its agent loop does not run.
 
-If Mistral's classifier requires the Vibe agent loop to have run, that bypass is what would move usage to the API allowance. To fall back to unambiguously stock Vibe, remove `--hermes-native` from `VibeTransport.default_args` in `__init__.py`: that tuple is the one place that picks the mode. Vibe's agent loop then answers each turn through Hermes' generic ACP client. Hermes' tools are described in the prompt text instead, so you lose structured tool calls and live text streaming, and pay the harness's prompt overhead. With Vibe 3.2.7 that mode is not validated: Vibe still offers its own tools to the model there, Hermes refuses each permission request so none of them runs, and the model may spend requests on them. Model selection stays session-only: it is never written to your Vibe config.
+If Mistral counts usage differently when its agent loop did not run, that bypass could make a difference; no Mistral page we read says how it counts this case. To fall back to unambiguously stock Vibe, remove `--hermes-native` from `VibeTransport.default_args` in `__init__.py`: that tuple is the one place that picks the mode. Vibe's agent loop then answers each turn through Hermes' generic ACP client. Hermes' tools are described in the prompt text instead, so you lose structured tool calls and live text streaming, and pay the harness's prompt overhead. With Vibe 3.2.7 that mode is not validated: Vibe still offers its own tools to the model there, Hermes refuses each permission request so none of them runs, and the model may spend requests on them. Model selection stays session-only: it is never written to your Vibe config.
 
 To see which figure native mode moves on your own account, follow this protocol:
 

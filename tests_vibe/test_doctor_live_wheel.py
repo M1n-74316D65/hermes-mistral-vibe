@@ -141,10 +141,11 @@ class DoctorLiveWheelTest(unittest.TestCase):
         result = self.run_doctor()
         self.assertEqual(result.returncode, 0)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 6)
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
-        self.assert_python_line(lines[1])
-        self.assertEqual(lines[2:], [
+        self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
+        self.assert_python_line(lines[2])
+        self.assertEqual(lines[3:], [
             "OK   vibe-version: 3.2.7 (validated)",
             "OK   internals: 22 of 22 present",
             "OK   sign-in: authenticated (vibe_home_env_file)",
@@ -156,10 +157,11 @@ class DoctorLiveWheelTest(unittest.TestCase):
         result = self.run_doctor()
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 6)
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
-        self.assert_python_line(lines[1])
-        self.assertEqual(lines[2:], [
+        self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
+        self.assert_python_line(lines[2])
+        self.assertEqual(lines[3:], [
             "OK   vibe-version: 3.2.7 (validated)",
             "OK   internals: 22 of 22 present",
             "FAIL sign-in: not authenticated",
@@ -170,10 +172,11 @@ class DoctorLiveWheelTest(unittest.TestCase):
         result = self.run_doctor({"MISTRAL_API_KEY": KEY})
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 6)
         self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
-        self.assert_python_line(lines[1])
-        self.assertEqual(lines[2:], [
+        self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
+        self.assert_python_line(lines[2])
+        self.assertEqual(lines[3:], [
             "OK   vibe-version: 3.2.7 (validated)",
             "OK   internals: 22 of 22 present",
             "FAIL sign-in: not authenticated",

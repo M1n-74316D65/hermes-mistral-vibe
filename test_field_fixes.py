@@ -112,10 +112,12 @@ class LauncherToolDirTest(LauncherCase):
         root = str(ROOT)
         doctor = (
             f"check uv-tool-dir: {own} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+            f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n"
             f"{own}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n"
         )
         sign_in = (
             f"check uv-tool-dir: {own} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+            f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n"
             f"{own}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n--sign-in\n"
         )
         plain = f"{own}/mistral-vibe/bin/python\n-I\n{root}/vibe_session_model.py\n"
@@ -156,6 +158,7 @@ class LauncherToolDirTest(LauncherCase):
                 if args == ["--doctor"]:
                     expected = (
                         f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\n"
+                        "check vibe-home: ~/.vibe (Vibe default)\n"
                         f"{uvt}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n"
                     )
                     self.assertEqual((without.returncode, without.stdout, without.stderr), (0, expected, ""))
@@ -185,13 +188,14 @@ class LauncherToolDirTest(LauncherCase):
                 if args == ["--doctor"]:
                     expected = (
                         f"check uv-tool-dir: {xdg}/uv/tools (default)\n"
+                        "check vibe-home: ~/.vibe (Vibe default)\n"
                         f"FAIL vibe-python: not found at {xdg}/uv/tools/mistral-vibe/bin/python\n"
                     )
                     self.assertEqual((without.returncode, without.stdout, without.stderr), (1, expected, ""))
                     self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, expected, ""))
                 if args == []:
-                    self.assertEqual((without.returncode, without.stdout, without.stderr), (1, "", OLD_MESSAGE))
-                    self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, "", OLD_MESSAGE))
+                    self.assertEqual((without.returncode, without.stdout, without.stderr), (1, "", f"Vibe not found at {xdg}/uv/tools/mistral-vibe/bin/python (default)\n"))
+                    self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, "", f"Vibe not found at {xdg}/uv/tools/mistral-vibe/bin/python (default)\n"))
 
     def test_relative_variable_is_refused(self):
         self.fake_python(self.cwd + "/rel/tools")
@@ -236,6 +240,7 @@ class LauncherToolDirTest(LauncherCase):
                     self.assert_run(
                         self.run_launcher(args, env), 1,
                         f"check uv-tool-dir: {folder} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+                        f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n"
                         f"FAIL vibe-python: not found at {folder}/mistral-vibe/bin/python\n",
                         "")
             for args in ([], ["--hermes-native"]):
@@ -245,7 +250,8 @@ class LauncherToolDirTest(LauncherCase):
                         f"Vibe not found at {folder}/mistral-vibe/bin/python (MISTRAL_ACP_VIBE_TOOL_DIR)\n")
         self.assertEqual(self.ran_files(), [])
         self.assertFalse(self.uv_called())
-        self.assert_run(self.run_launcher([], self.env(UV_TOOL_DIR=empty)), 1, "", OLD_MESSAGE)
+        self.assert_run(self.run_launcher([], self.env(UV_TOOL_DIR=empty)), 1, "",
+                        f"Vibe not found at {empty}/mistral-vibe/bin/python (UV_TOOL_DIR)\n")
 
     def test_value_is_not_evaluated(self):
         names = [
@@ -284,6 +290,7 @@ class LauncherToolDirTest(LauncherCase):
                     self.assert_run(
                         self.run_launcher(["--doctor"], env), 0,
                         f"check uv-tool-dir: {value} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+                        f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n"
                         f"{value}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n",
                         "")
                 with self.subTest(value=value, args=["--hermes-native"]):
@@ -544,7 +551,7 @@ LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -
            "t. A model Vibe does not offer is refused before any call to Mistral, with Hermes' `model_not_found`"
            " verdict, rather than silently switched; the refusal message lists the ids Vibe offers.")
 DIAGNOSE_TOOL_DIR = ("- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it "
-                     "(`MISTRAL_ACP_VIBE_TOOL_DIR`, `UV_TOOL_DIR`, `uv tool dir` or `default`).")
+                     "(`MISTRAL_ACP_VIBE_TOOL_DIR`, `plugin default`, `UV_TOOL_DIR`, `uv tool dir` or `default`).")
 DIAGNOSE_PYTHON = ("- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not "
                    "installed in that folder, as a uv tool or as a `mistral-vibe` virtual environment.")
 OLD_DIAGNOSE_TOOL_DIR = "- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`UV_TOOL_DIR`, `uv tool dir` or `default`)."
@@ -618,9 +625,12 @@ class ReadmeFieldFixesTest(unittest.TestCase):
         subscription_lines = [line for line in lines[lines.index("## Install"):]
                               if "subscription" in line.lower()]
         with self.subTest(check="subscription lines"):
-            self.assertEqual(len(subscription_lines), 2)
+            self.assertEqual(len(subscription_lines), 3)
             self.assertEqual(subscription_lines[0], LINE_17)
             self.assertTrue(subscription_lines[1].startswith("- **Billing is not guaranteed.**"))
+            self.assertTrue(subscription_lines[2].startswith("Mistral's billing documentation says"))
+            self.assertIn("(https://docs.mistral.ai/admin/billing-usage/subscriptions, read on 2026-12-22)",
+                          subscription_lines[2])
         diagnose_lines = self.section("## Diagnose").split("\n")
         with self.subTest(section="Diagnose"):
             self.assertIn(DIAGNOSE_TOOL_DIR, diagnose_lines)

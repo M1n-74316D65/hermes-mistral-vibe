@@ -106,7 +106,8 @@ class ErrorClassificationTest(unittest.TestCase):
             exc = self.raised({"code": -32000, "message": "Authentication required"})
             self.assertIs(type(exc), RuntimeError)
             self.assertEqual(str(exc), PREFIX + "Authentication required "
-                             "Sign in using the Mistral Vibe CLI: vibe --setup.")
+                             "Sign in with the plugin's launcher: vibe-acp-local --sign-in, from the plugin's "
+                             "folder (see its README).")
 
 
 if __name__ == "__main__":

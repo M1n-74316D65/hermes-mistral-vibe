@@ -78,7 +78,8 @@ class VibeTransport(ACPClient):
     placeholder_model = 'mistral-acp'
     label = 'Mistral Vibe ACP'
     missing_command_hint = 'Install the supported Vibe version: uv tool install mistral-vibe==3.2.7.'
-    auth_required_hint = 'Sign in using the Mistral Vibe CLI: vibe --setup.'
+    auth_required_hint = ("Sign in with the plugin's launcher: vibe-acp-local --sign-in, from the plugin's "
+                          "folder (see its README).")
 
     def _spawn(self):
         process = super()._spawn()
@@ -243,7 +244,7 @@ register_provider(MistralACPProfile(
     auth_type='external_process',
     process_command=_client.default_command,
     process_args=_client.default_args,
-    login_args=('--setup',),
+    login_args=('--sign-in',),
     supports_health_check=False,
     supports_vision=False,
     supports_streaming=True,
