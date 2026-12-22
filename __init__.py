@@ -1,6 +1,7 @@
 """A structured Hermes model provider over Mistral Vibe's local ACP process."""
 from contextvars import ContextVar
 import importlib.util
+import os
 from pathlib import Path
 import re
 import sys
@@ -11,6 +12,7 @@ from agent.acp_client import ACPClient
 from providers import register_provider
 from providers.base import ProviderProfile
 
+MODE_ENV = "MISTRAL_ACP_MODE"
 _LISTED_MODEL = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 
 # Context windows Hermes may use, for the seven models of the real account's catalog of 2026-12-21. Each
@@ -188,16 +190,37 @@ def _discover():
 
 
 class MistralACPProfile(ProviderProfile):
+    @staticmethod
+    def _native_mode_enabled():
+        raw = os.environ.get(MODE_ENV)
+        default = '--hermes-native' in VibeTransport.default_args
+        if raw is None:
+            return default
+        value = raw.strip().lower()
+        if not value:
+            return default
+        if value == 'native':
+            return True
+        if value == 'stock':
+            return False
+        _native.log.warning('Ignoring invalid %s; using default mode', MODE_ENV)
+        return default
+
     def create_client(self, **kwargs):
         # Always use this package's scoped launcher, not an inherited launcher
         # path or argv from a prior plugin revision or CLI installation.
         for key in ('command', 'args', 'acp_command', 'acp_args', 'cwd'):
             kwargs.pop(key, None)
-        # VibeTransport.default_args is the one place that picks the mode. Without
-        # --hermes-native, Hermes' generic ACP path drives Vibe's own agent loop.
-        if '--hermes-native' in VibeTransport.default_args:
-            return _client(**kwargs)
-        return VibeTransport(**kwargs)
+        # VibeTransport.default_args is the default; MISTRAL_ACP_MODE overrides per client
+        # without mutating class state.
+        base_args = tuple(VibeTransport.default_args)
+        if self._native_mode_enabled():
+            args = base_args if '--hermes-native' in base_args else (*base_args, '--hermes-native')
+            return _client(acp_args=args, **kwargs)
+        args = tuple(arg for arg in base_args if arg != '--hermes-native')
+        client = VibeTransport(acp_args=args, **kwargs)
+        client._acp_args = list(args)
+        return client
 
     def build_api_kwargs_extras(self, *, reasoning_config=None, **context):
         """Hermes' reasoning setting as the client's `reasoning_effort` keyword (r13b B8), else nothing.

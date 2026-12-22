@@ -143,6 +143,36 @@ class ClientModeTest(unittest.TestCase):
             len((self.tmp / "pids.log").read_text(encoding="utf-8").splitlines()), 1
         )
 
+    def test_mode_env_switches_between_native_and_stock(self):
+        with self.subTest(mode="stock"):
+            with patch.dict(os.environ, {"MISTRAL_ACP_MODE": "stock"}):
+                client = self.make_client(**JUNK)
+            self.assertIs(type(client), plugin.VibeTransport)
+            self.assertEqual(client._acp_args, [])
+            self.assertEqual(plugin.VibeTransport.default_args, ("--hermes-native",))
+
+        with self.subTest(mode="native"):
+            with (
+                patch.object(plugin.VibeTransport, "default_args", ()),
+                patch.dict(os.environ, {"MISTRAL_ACP_MODE": "native"}),
+            ):
+                client = self.make_client(**JUNK)
+            self.assertIs(type(client), plugin._client)
+            self.assertEqual(client._acp_args, ["--hermes-native"])
+            self.assertEqual(plugin.VibeTransport.default_args, ("--hermes-native",))
+
+        with self.subTest(mode="invalid"):
+            with (
+                patch.dict(os.environ, {"MISTRAL_ACP_MODE": "bogus"}),
+                self.assertLogs("agent.vibe_acp", level="WARNING") as logs,
+            ):
+                client = self.make_client(**JUNK)
+            self.assertIs(type(client), plugin._client)
+            self.assertEqual(client._acp_args, ["--hermes-native"])
+            joined = "\n".join(record.getMessage() for record in logs.records)
+            self.assertIn("MISTRAL_ACP_MODE", joined)
+            self.assertNotIn("bogus", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

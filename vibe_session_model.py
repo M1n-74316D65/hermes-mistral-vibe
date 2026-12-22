@@ -51,6 +51,7 @@ ENV_ALLOWLIST = frozenset({
     "VIBE_HOME", "VIBE_TEST_DISABLE_KEYRING", "VIBE_CLI_OIDC_FLOW", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE",
 })
 ENV_ALLOWED_PREFIXES = ("LC_",)
+VALID_OIDC_FLOWS = frozenset({"auto", "browser", "device"})
 _NOT_IMPORTED = object()
 
 
@@ -131,6 +132,10 @@ def main():
             if name in ENV_ALLOWLIST or name.startswith(ENV_ALLOWED_PREFIXES)}
     os.environ.clear()
     os.environ.update(kept)
+    oidc_flow = os.environ.get("VIBE_CLI_OIDC_FLOW")
+    if oidc_flow is not None and oidc_flow not in VALID_OIDC_FLOWS:
+        os.environ.pop("VIBE_CLI_OIDC_FLOW", None)
+        print("Warning: ignoring invalid VIBE_CLI_OIDC_FLOW; expected auto, browser, or device.", file=sys.stderr)
     os.environ.pop("MISTRAL_API_KEY", None)
     os.environ.pop("DEBUG_MODE", None)
     os.environ["VIBE_ENABLE_TELEMETRY"] = "false"

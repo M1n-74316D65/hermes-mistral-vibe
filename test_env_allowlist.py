@@ -38,6 +38,7 @@ REQUIRED = (
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustImageContentBlock",
     "mistralai_vibe_local_harness.protocol:RustReasoningPart",
     "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
@@ -73,6 +74,7 @@ WARNING_2245 = (
 KEPT = {name: f"start value of {name}" for name in ALLOWLIST}
 KEPT.update({
     "HOME": "/Users/someone", "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", ALLOW: "0", "TZ": "",
+    "VIBE_CLI_OIDC_FLOW": "device",
     "no_proxy": " localhost, 127.0.0.1 ", "HTTPS_PROXY": "http://user:p=ss@proxy.test:3128",
     "SSL_CERT_DIR": "/certs/caf\u00e9", "TMPDIR": "/tmp/line1\nline2",
     "LC_ALL": "C", "LC_CTYPE": "UTF-8", "LC_MESSAGES": "caf\udce9", "LC_": "bare prefix",
@@ -363,6 +365,32 @@ class EnvAllowlistTest(unittest.TestCase):
         for needle in needles:
             with self.subTest(needle=needle):
                 self.assertIn(needle, first)
+
+    def test_mistral_acp_mode_stripped_and_oidc_flow_validated(self):
+        self.assertNotIn("MISTRAL_ACP_MODE", vibe_session_model.ENV_ALLOWLIST)
+        run = launch(["--hermes-native"], {**START, "MISTRAL_ACP_MODE": "native"}, build_import())
+        self.assertIsNone(run.error)
+        self.assertNotIn("MISTRAL_ACP_MODE", run.env)
+        self.assertNotIn("MISTRAL_ACP_MODE", run.seen[0])
+        self.assertEqual(run.stderr, "")
+
+        for flow in ("auto", "browser", "device"):
+            with self.subTest(valid_flow=flow):
+                run = launch(["--hermes-native"], {**START, "VIBE_CLI_OIDC_FLOW": flow}, build_import())
+                self.assertIsNone(run.error)
+                self.assertEqual(run.seen[0]["VIBE_CLI_OIDC_FLOW"], flow)
+                self.assertEqual(run.stderr, "")
+
+        with self.subTest(invalid_flow="bogus-flow"):
+            run = launch(["--hermes-native"], {**START, "VIBE_CLI_OIDC_FLOW": "bogus-flow"}, build_import())
+            self.assertIsNone(run.error)
+            self.assertNotIn("VIBE_CLI_OIDC_FLOW", run.seen[0])
+            self.assertNotIn("VIBE_CLI_OIDC_FLOW", run.env)
+            self.assertEqual(
+                run.stderr,
+                "Warning: ignoring invalid VIBE_CLI_OIDC_FLOW; expected auto, browser, or device.\n",
+            )
+            self.assertNotIn("bogus-flow", run.stderr)
 
 
 class LauncherSignInTest(unittest.TestCase):
