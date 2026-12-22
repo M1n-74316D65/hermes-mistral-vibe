@@ -7,7 +7,7 @@ import runpy
 import sys
 
 
-SUPPORTED_VERSION = "3.2.7"
+SUPPORTED_VERSION = "3.2.8"
 VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
 # Every Vibe internal this launcher and vibe_native_completion.py patch or call, as "<module>:<attribute path>".
 # doctor.py reads this list too.

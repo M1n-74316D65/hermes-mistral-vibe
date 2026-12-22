@@ -23,19 +23,21 @@ PROCESS_LIMIT = 60.0
 
 CATALOG = [dict(row) for row in fake_catalog.REAL7]
 for _row in CATALOG:
-    if _row["id"] == "mistral-5-0-flash":
+    if _row["id"] == "mistral-medium-latest":
         _row["parameters"] = dict(_row["parameters"], temperature=0.7)
 LEVELS = {row["id"]: row["parameters"]["reasoning"] for row in fake_catalog.REAL7}
 
 # C1: (model, temperature sent or None) -> the body's temperature ("absent": no key).
 TEMPERATURES = [
-    ("mistral-5-0-flash", None, 0.7),
-    ("mistral-5-0-flash", 0.2, 0.2),
-    ("mistral-5-0-flash", 1.8, 0.7),
+    ("mistral-medium-latest", None, 0.7),
+    ("mistral-medium-latest", 0.2, 0.2),
+    ("mistral-medium-latest", 1.8, 0.7),
+    ("mistral-5-0-flash", None, "absent"),
+    ("mistral-5-0-flash", 0.2, "absent"),
+    ("mistral-5-0-flash", 1.8, "absent"),
     ("mistral-large-4-0", None, "absent"),
     ("mistral-large-4-0", 0.2, "absent"),
     ("mistral-large-4-0", 1.8, "absent"),
-    ("mistral-medium-latest", 0.2, 0.2),
 ]
 
 # C4: the body's reasoning_effort for each word Hermes sends (None: no `reasoning` param), per model.
@@ -97,7 +99,7 @@ class ContractSamplingStreamErrorsTest(VibeContractCase):
         return [params["update"]["content"]["text"] for params in self.updates(notes, "agent_message_chunk")]
 
     def test_temperature_on_the_wire(self):
-        self.assertEqual(len(TEMPERATURES), 7)
+        self.assertEqual(len(TEMPERATURES), 9)
         self.start_catalog()
         for model, sent, expected in TEMPERATURES:
             with self.subTest(model=model, sent=sent):

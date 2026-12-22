@@ -583,7 +583,7 @@ class MigrationTest(OwnHomeCase):
 
 INSTALL_PARAGRAPH = (
     "The block installs the plugin first: `ci/requirements-vibe.txt` is a file of the installed plugin's folder "
-    "(`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 3.2.7 in a virtual "
+    "(`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 3.2.8 in a virtual "
     "environment of its own, which leaves any `mistral-vibe` uv tool alone, in the folder where the launcher looks "
     "for Vibe, so that no variable is needed. When `XDG_DATA_HOME` is set to an absolute path, "
     "the launcher looks in `$XDG_DATA_HOME/hermes-mistral-acp/tools` instead: set `VIBE_TOOLS` to that folder in "
@@ -607,7 +607,7 @@ INSTALL_PARAGRAPH = (
 )
 SIGN_IN_FLOW = (
     "`--sign-in` uses Vibe's device-code sign-in (`VIBE_CLI_OIDC_FLOW=device`) unless `VIBE_CLI_OIDC_FLOW` is set "
-    "in that shell (the launcher lets that variable through to Vibe). With `VIBE_CLI_OIDC_FLOW=browser`, Vibe 3.2.7 "
+    "in that shell (the launcher lets that variable through to Vibe). With `VIBE_CLI_OIDC_FLOW=browser`, Vibe 3.2.8 "
     "signs in with its browser flow: the URL sends the browser back to `http://127.0.0.1:8766` on the Mac that runs "
     "Vibe, so it only works with a browser on that same Mac, and Vibe cannot tell that you came in over SSH (the "
     "launcher passes no `SSH_*` variable to Vibe). With `device`, Vibe gives a URL and a code that any browser, on "

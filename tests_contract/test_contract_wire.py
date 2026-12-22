@@ -21,7 +21,7 @@ import fake_mistral
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "KEYMARK-not-a-real-provider-key"
-USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.7"
+USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.8"
 OK_RESULT = {
     "message": {"content": "OK"},
     "model": "mistral-large-4-0",

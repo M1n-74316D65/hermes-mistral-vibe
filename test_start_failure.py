@@ -30,7 +30,7 @@ import sys
 
 case, script, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 if case in ("p2", "p3"):
-    version = "3.2.6" if case == "p2" else "3.2.7"
+    version = "3.2.6" if case == "p2" else "3.2.8"
     site = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site-" + case)
     info = os.path.join(site, "mistral_vibe-" + version + ".dist-info")
     os.makedirs(info, exist_ok=True)
@@ -47,8 +47,8 @@ ERRORS_BULLET = (
     "`vibe-acp-local --doctor`; the launcher runs once and Hermes does not retry it.")
 UV_PARAGRAPH = (
     "A Vibe installed as a uv tool is used only when `MISTRAL_ACP_VIBE_TOOL_DIR` names uv's tool folder, the one "
-    "`uv tool dir` prints. `uv tool install mistral-vibe==3.2.7` replaces any `mistral-vibe` uv tool already installed, "
-    "and an update of that tool replaces 3.2.7. The launcher gives that Vibe the sign-in folder described above, not "
+    "`uv tool dir` prints. `uv tool install mistral-vibe==3.2.8` replaces any `mistral-vibe` uv tool already installed, "
+    "and an update of that tool replaces 3.2.8. The launcher gives that Vibe the sign-in folder described above, not "
     "`~/.vibe`: to keep the sign-in it already has in `~/.vibe`, which any other Vibe of the account also uses, also set "
     "`MISTRAL_ACP_VIBE_HOME` to the absolute path of that `~/.vibe`. Sign in with `./vibe-acp-local --sign-in` rather "
     "than `vibe --setup`: `vibe --setup` may keep the sign-in in the system keychain, which the plugin's Vibe does not "
@@ -172,12 +172,12 @@ class SessionModelRefusalTest(StartFailureCase):
         """F3 (C3): run as a script, each refusal of vibe_session_model.main() exits 78, its reason alone on
         stderr, nothing on stdout."""
         required = ", ".join(vibe_session_model.REQUIRED_SYMBOLS)
-        self.assertEqual(len(vibe_session_model.REQUIRED_SYMBOLS), 22)
+        self.assertEqual(len(vibe_session_model.REQUIRED_SYMBOLS), 23)
         cases = [
-            ("p1", f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.7.\n"),
-            ("p2", "Mistral Vibe 3.2.6 is not validated with this plugin (validated: 3.2.7). Install 3.2.7, or set "
+            ("p1", f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8.\n"),
+            ("p2", "Mistral Vibe 3.2.6 is not validated with this plugin (validated: 3.2.8). Install 3.2.8, or set "
                    "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.\n"),
-            ("p3", f"Mistral Vibe 3.2.7 lacks internals this plugin needs: {required} (validated: 3.2.7).\n"),
+            ("p3", f"Mistral Vibe 3.2.8 lacks internals this plugin needs: {required} (validated: 3.2.8).\n"),
         ]
         self.assertEqual(len(cases), 3)
         for case, stderr in cases:

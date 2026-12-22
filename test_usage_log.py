@@ -79,10 +79,10 @@ PROTOCOL = """To see which figure native mode moves on your own account, follow 
 4. Re-check both figures and write down which one moved: the Vibe Code budget, the API usage, or both.
 5. Repeat in stock mode (without `--hermes-native`, where no usage line is written: count turns instead).
 
-With Vibe 3.2.7 the plugin does not read the budget itself, so note both figures yourself."""
+With Vibe 3.2.8 the plugin does not read the budget itself, so note both figures yourself."""
 # r14 (J5): the section of the r14 README with OLD_PARAGRAPH in place of PROTOCOL (its first paragraph and one
 # sentence now quote Mistral's two pages).
-OLD_SECTION_SHA256 = "4b54b8f8b4909e003e57f9b9b11d7744453447861e8ff85db4ad113a6ccfb889"
+OLD_SECTION_SHA256 = "4b8e5bf0fd042289a1b562084d164ce1243273d4472e4f6d307c80d5642bb5ef"
 
 
 def line(model="mistral-medium-3.5", mode="nonstream", call_type="main_call", prompt="5", completion="2", cached="0",

@@ -88,7 +88,7 @@ LABEL_CASES = [
     " ",
 ]
 LINE_23 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mi"
-           "stral-acp -m mistral-5-0-flash`. For this provider Hermes lists the models the signed-in Vibe 3.2.7 "
+           "stral-acp -m mistral-5-0-flash`. For this provider Hermes lists the models the signed-in Vibe 3.2.8 "
            "offers, under the ids Vibe gives them: on the account we tested, seven models, among them `mistral-l"
            "arge-4-0` (Vibe's default model) and `mistral-5-0-flash` (Mistral 5 Flash). `hermes model` also show"
            "s the name Vibe gives each model, such as `Mistral 5 Flash (Preview)`; `/model` and the app show the"
@@ -109,7 +109,7 @@ PARAGRAPH_25 = ("To build that list, the plugin starts the same launcher as for 
                 "re the hour ends or a refresh.")
 PARAGRAPH_27 = ("Hermes uses a context window for the seven models of that account: 262,144 tokens for `mistral-mediu"
                 "m-latest` and 400,000 for the six others. Each is the model's `max_context_length` in Mistral's cata"
-                "log, capped at the 400,000-token compaction threshold Vibe 3.2.7 reported for its own conversations "
+                "log, capped at the 400,000-token compaction threshold Vibe 3.2.8 reported for its own conversations "
                 "on that account. Vibe enforces neither number on this transport; Mistral's servers enforce the real "
                 "limit. For any other model Hermes uses its default window and logs a warning.")
 

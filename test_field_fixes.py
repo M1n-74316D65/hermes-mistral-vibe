@@ -537,16 +537,16 @@ class PluginFieldsTest(unittest.TestCase):
 
 INSTALL_BLOCK = (
     "```sh\n"
-    "hermes plugins install adrione/hermes-mistral-vibe --enable\n"
+    "hermes plugins install M1n-74316D65/hermes-mistral-vibe --enable\n"
     "VIBE_TOOLS=\"$HOME/.local/share/hermes-mistral-acp/tools\"\n"
     "python3.12 -m venv \"$VIBE_TOOLS/mistral-vibe\"\n"
     "\"$VIBE_TOOLS/mistral-vibe/bin/python\" -m pip install --require-hashes \\\n"
     "  -r \"$HOME/.hermes/plugins/mistral-acp/ci/requirements-vibe.txt\"\n"
     "```"
 )
-LINE_15 = "Vibe offers to update itself, and an update replaces 3.2.7: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`config.toml` in `VIBE_HOME`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present."
+LINE_15 = "Vibe offers to update itself, and an update replaces 3.2.8: the plugin then refuses to start. Turn that prompt off with `enable_update_checks = false` in Vibe's config (`config.toml` in `VIBE_HOME`). To try an unvalidated Vibe version anyway, set `MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1` in the environment Hermes runs in: the launcher still checks that every Vibe internal it patches or calls is present, refuses to start otherwise, and prints a warning line when it runs. An unvalidated version may behave differently even when every internal is present."
 LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -z 'Reply with OK.' --provider mi"
-           "stral-acp -m mistral-5-0-flash`. For this provider Hermes lists the models the signed-in Vibe 3.2.7 "
+           "stral-acp -m mistral-5-0-flash`. For this provider Hermes lists the models the signed-in Vibe 3.2.8 "
            "offers, under the ids Vibe gives them: on the account we tested, seven models, among them `mistral-l"
            "arge-4-0` (Vibe's default model) and `mistral-5-0-flash` (Mistral 5 Flash). `hermes model` also show"
            "s the name Vibe gives each model, such as `Mistral 5 Flash (Preview)`; `/model` and the app show the"
@@ -588,14 +588,14 @@ class ReadmeFieldFixesTest(unittest.TestCase):
             self.assertEqual(install.count(INSTALL_BLOCK), 1)
         for needle in ("MISTRAL_ACP_VIBE_TOOL_DIR", "--require-hashes", "ci/requirements-vibe.txt",
                        "mistral-vibe/bin/python", "./vibe-acp-local --sign-in", "VIBE_HOME", "replaces",
-                       "3.2.7", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
-                       "uv tool install mistral-vibe==3.2.7", "enable_update_checks = false"):
+                       "3.2.8", "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
+                       "uv tool install mistral-vibe==3.2.8", "enable_update_checks = false"):
             with self.subTest(section="Install", needle=needle):
                 self.assertIn(needle, install)
         with self.subTest(section="Install", check="order"):
             end_of_block = install.index(INSTALL_BLOCK) + len(INSTALL_BLOCK)
             first_variable = install.index("MISTRAL_ACP_VIBE_TOOL_DIR")
-            first_uv = install.index("uv tool install mistral-vibe==3.2.7")
+            first_uv = install.index("uv tool install mistral-vibe==3.2.8")
             line_15 = install.index(LINE_15)
             line_17 = install.index(LINE_17)
             self.assertTrue(end_of_block < first_variable < first_uv < line_15 < line_17)
@@ -604,11 +604,11 @@ class ReadmeFieldFixesTest(unittest.TestCase):
             self.assertIn(LINE_15, install_lines)
             self.assertIn(LINE_17, install_lines)
         with self.subTest(section="Install", check="uv tool install paragraph"):
-            matches = [line for line in install_lines if "uv tool install mistral-vibe==3.2.7" in line]
+            matches = [line for line in install_lines if "uv tool install mistral-vibe==3.2.8" in line]
             self.assertEqual(len(matches), 1)
             line = matches[0]
             for needle in ("vibe --setup", "replaces any", "`mistral-vibe` uv tool",
-                           "an update of that tool replaces 3.2.7"):
+                           "an update of that tool replaces 3.2.8"):
                 self.assertIn(needle, line)
             self.assertNotEqual(line, LINE_15)
         with self.subTest(section="Install", check="tool dir paragraph"):

@@ -51,11 +51,11 @@ SAFE_ENV = {
     "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
 REFUSED_2245 = (
-    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7). "
-    "Install 3.2.7, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
+    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8). "
+    "Install 3.2.8, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
 )
 WARNING_2245 = (
-    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.7); "
+    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8); "
     "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1."
 )
 
@@ -130,7 +130,7 @@ def probe(fake):
         return vibe_session_model.probe_symbols()
 
 
-def refuse(argv, env, fake, installed="3.2.7", version_error=None):
+def refuse(argv, env, fake, installed="3.2.8", version_error=None):
     """Run main() with no Vibe module importable; return what happened (main is expected to refuse)."""
     version = Mock(side_effect=version_error) if version_error else Mock(return_value=installed)
     stderr = io.StringIO()
@@ -149,7 +149,7 @@ def refuse(argv, env, fake, installed="3.2.7", version_error=None):
                   blocked=list(finder.names), version=version)
 
 
-def launch(argv, env, fake, installed="3.2.7"):
+def launch(argv, env, fake, installed="3.2.8"):
     """Run main() with every Vibe module mocked (as test_native_flag.run_main does); the launch should go on."""
     modules = {}
     for name in MODULE_NAMES:
@@ -179,8 +179,8 @@ def launch(argv, env, fake, installed="3.2.7"):
 
 class CapabilityProbeTest(unittest.TestCase):
     def test_constants(self):
-        self.assertEqual(vibe_session_model.SUPPORTED_VERSION, "3.2.7")
-        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("3.2.7",))
+        self.assertEqual(vibe_session_model.SUPPORTED_VERSION, "3.2.8")
+        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("3.2.8",))
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
@@ -265,14 +265,14 @@ class CapabilityProbeTest(unittest.TestCase):
                     run.version.assert_called_once_with("mistral-vibe")
 
     def test_near_versions_refused(self):
-        for installed in ("3.2.6", "3.2.70", "3.2.7.post1", "3.2", "3.2.7 ", "v3.2.7", "3.2.8"):
+        for installed in ("3.2.6", "3.2.80", "3.2.8.post1", "3.2", "3.2.8 ", "v3.2.8", "3.2.7"):
             with self.subTest(installed=installed):
                 fake = build_import()
                 run = refuse(["--hermes-native"], dict(START_ENV), fake, installed=installed)
                 self.assertEqual(
                     str(run.error),
-                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 3.2.7). "
-                    "Install 3.2.7, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.",
+                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 3.2.8). "
+                    "Install 3.2.8, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.",
                 )
                 self.assertEqual(fake.calls, [])
                 self.assertEqual(run.blocked, [])
@@ -319,9 +319,9 @@ class CapabilityProbeTest(unittest.TestCase):
                 run = refuse(argv, dict(START_ENV), fake)
                 self.assertEqual(
                     str(run.error),
-                    "Mistral Vibe 3.2.7 lacks internals this plugin needs: "
+                    "Mistral Vibe 3.2.8 lacks internals this plugin needs: "
                     "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery "
-                    "(validated: 3.2.7).",
+                    "(validated: 3.2.8).",
                 )
                 self.assertEqual(run.blocked, [])
                 self.assertEqual(run.env, START_ENV)
@@ -336,7 +336,7 @@ class CapabilityProbeTest(unittest.TestCase):
             str(run.error),
             "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
             "acp.schema:AgentMessageChunk, acp.schema:AgentThoughtChunk, acp.schema:TextContentBlock "
-            "(validated: 3.2.7).",
+            "(validated: 3.2.8).",
         )
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.blocked, [])
@@ -349,7 +349,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertTrue(str(run.error).startswith("Mistral Vibe is not installed for this Python"))
         self.assertEqual(
             str(run.error),
-            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.7.",
+            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8.",
         )
         self.assertEqual(fake.calls, [])
         self.assertEqual(run.blocked, [])

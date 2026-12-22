@@ -25,11 +25,11 @@ jobs:
         with:
           path: plugin
           persist-credentials: false
-      - name: Check out Hermes Agent v1.0.7
+      - name: Check out Hermes Agent v1.0.8
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
-          ref: 364f6582025d4c9c85690e1030924699f175b02d
+          ref: a6a705983d77be85fa50121eb5f7768f4f6c321d
           path: hermes-agent
           persist-credentials: false
       - name: Set up Python 3.12 and 3.14
@@ -40,7 +40,7 @@ jobs:
             3.14
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-      - name: Vibe venv (hashed Vibe 3.2.7)
+      - name: Vibe venv (hashed Vibe 3.2.8)
         working-directory: plugin
         run: |
           python3.12 -m venv .venv-vibe
@@ -49,7 +49,7 @@ jobs:
         run: uv sync --frozen --no-dev --python 3.14 --directory hermes-agent
       - name: Hermes target
         working-directory: plugin
-        run: test "$(git -C "$GITHUB_WORKSPACE/hermes-agent" rev-parse HEAD)" = 364f6582025d4c9c85690e1030924699f175b02d
+        run: test "$(git -C "$GITHUB_WORKSPACE/hermes-agent" rev-parse HEAD)" = a6a705983d77be85fa50121eb5f7768f4f6c321d
       - name: Tests, Vibe venv
         working-directory: plugin
         run: |
@@ -78,7 +78,7 @@ jobs:
           export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
           mkdir "$HERMES_HOME" "$VIBE_HOME"
           PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest discover -s tests_hermes -p 'test_*.py' -v
-      - name: Contract tests (real Vibe 3.2.7, local fake Mistral server)
+      - name: Contract tests (real Vibe 3.2.8, local fake Mistral server)
         working-directory: plugin
         run: |
           T="$(mktemp -d)"

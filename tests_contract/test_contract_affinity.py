@@ -6,7 +6,7 @@ from test_contract_wire import VibeContractCase
 
 CONV_1 = "f3f3c3b210c1a3e18787d9afa5b9ec7d11030debfd046f95b1c2a9ef10a29cac"
 KEY = "KEYMARK-not-a-real-provider-key"
-USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.7"
+USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.8"
 USER_LAST = [{"role": "user", "content": "Reply with OK."}]
 TOOL_CALL = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}
 TOOL_LAST = [{"role": "user", "content": "Read a.txt."},

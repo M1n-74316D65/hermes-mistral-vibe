@@ -47,6 +47,7 @@ REQUIRED = (
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustImageContentBlock",
     "mistralai_vibe_local_harness.protocol:RustReasoningPart",
     "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
@@ -94,7 +95,7 @@ def _fake_module_names():
 FAKE_MODULE_NAMES = _fake_module_names()
 
 
-def run_main(argv, env, installed="3.2.7"):
+def run_main(argv, env, installed="3.2.8"):
     """Run vibe_session_model.main() with every Vibe module faked in sys.modules; return what main() left."""
     modules = {}
     for name in FAKE_MODULE_NAMES:
@@ -378,7 +379,8 @@ class Launcher3Test(SignInCase):
             with self.subTest(flow=flow, argv=argv):
                 run = run_main(argv, {"VIBE_CLI_OIDC_FLOW": flow, **DROPPED_VALUES})
                 self.assertIsNone(run.error)
-                self.assertEqual(run.env.get("VIBE_CLI_OIDC_FLOW"), flow)
+                expected = flow if flow in vibe_session_model.VALID_OIDC_FLOWS else None
+                self.assertEqual(run.env.get("VIBE_CLI_OIDC_FLOW"), expected)
                 for name in DROPPED_VALUES:
                     self.assertNotIn(name, run.env)
 
@@ -393,10 +395,10 @@ class Launcher3Test(SignInCase):
                 self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
     def test_required_symbols_exact(self):
-        self.assertEqual(len(REQUIRED), 22)
-        self.assertEqual(len(set(REQUIRED)), 22)
+        self.assertEqual(len(REQUIRED), 23)
+        self.assertEqual(len(set(REQUIRED)), 23)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
-        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 22)
+        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 23)
 
     def test_sign_in_code_line(self):
         url_line = f"INFO sign-in-url: {URL}"
@@ -458,12 +460,12 @@ class Launcher3Test(SignInCase):
                  and isinstance(node.value, ast.Constant)]
         self.assertEqual(hints, ["The plugin's launcher vibe-acp-local is missing: reinstall the plugin."])
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("      - name: Vibe venv (hashed Vibe 3.2.7)\n", workflow)
-        self.assertIn("      - name: Contract tests (real Vibe 3.2.7, local fake Mistral server)\n", workflow)
+        self.assertIn("      - name: Vibe venv (hashed Vibe 3.2.8)\n", workflow)
+        self.assertIn("      - name: Contract tests (real Vibe 3.2.8, local fake Mistral server)\n", workflow)
         self.assertNotIn("2.24.5", workflow)
         # e52a1b5's bytes with only the two step names changed (N14); __init__.py changed again in r12.
         expected = {
-            ".github/workflows/ci.yml": "ba0f589a9a51bc281ae3a2ff4fc462be0d85f7e5c097d2fb85b3c71c8e973659",
+            ".github/workflows/ci.yml": "b92b13cccf5c309db9d4058a9c7e7a2d690d117f56231acc80cf74e74ffff753",
         }
         self.assertEqual(len(expected), 1)
         for rel, digest in expected.items():

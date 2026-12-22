@@ -33,8 +33,9 @@ FLOW = {"initialize": {"result": {"protocolVersion": 1}}, "status": [STATUS_IN, 
 OK_LINE = "OK   sign-out: signed out"
 METHODS_FULL = ["initialize", "_auth/status", "_auth/signOut", "_auth/status"]
 # sha256 of the `## Sign out` section of README.md (heading to the line before the next `## `, joined by "\n").
-SIGN_OUT_SHA256 = "56cb12907216f9eacc04f9c0de2b94786637b97c309f177cef4ec8d10bbba7a1"
-ABOUT_LINE = ("- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own "
+SIGN_OUT_SHA256 = "f4752799f6d92a55716a0ac1429e578d63f8dd55b30fe966ea7f3ef546745367"
+ABOUT_LINE = ("- Starts Vibe with an allowlist of environment variables, validates `VIBE_CLI_OIDC_FLOW` (`auto`, "
+              "`browser`, or `device`) without echoing invalid values, so that other providers' keys and Hermes' own "
               "variables do not reach it, and adds `./vibe-acp-local --doctor`, `./vibe-acp-local --sign-in` (which "
               "can use a device code on a machine without a screen) and `./vibe-acp-local --sign-out`.")
 FAKE_AGENT = r'''import atexit

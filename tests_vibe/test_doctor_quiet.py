@@ -14,7 +14,7 @@ import sys
 import warnings
 
 MARK = "KEYMARK-not-a-real-provider-key"
-SUPPORTED_VERSION = "3.2.7"
+SUPPORTED_VERSION = "3.2.8"
 VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
 REQUIRED_SYMBOLS = ("fake.one:A", "fake.two:B.c", "fake.three:D")
 
@@ -82,7 +82,7 @@ class DoctorQuietTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   vibe-version: 3.2.8 (validated)",
             "OK   internals: 3 of 3 present",
             "FAIL sign-in: no answer",
         ])
@@ -94,7 +94,7 @@ class DoctorQuietTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 3.2.7 (validated)",
+            "OK   vibe-version: 3.2.8 (validated)",
             "FAIL internals: internal error (RuntimeError)",
             "SKIP sign-in: Vibe is not usable",
         ])

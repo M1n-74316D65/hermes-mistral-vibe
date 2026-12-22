@@ -218,21 +218,21 @@ class DoctorFunctionsTest(unittest.TestCase):
         self.assertEqual(self.doctor.check_python(), ("OK", "vibe-python", sys.executable))
 
     def test_check_version(self):
-        version_of = Mock(return_value="3.2.7")
+        version_of = Mock(return_value="3.2.8")
         self.assertEqual(
             self.doctor.check_version(version_of),
-            ("OK", "vibe-version", "3.2.7 (validated)"),
+            ("OK", "vibe-version", "3.2.8 (validated)"),
         )
         version_of.assert_called_once_with("mistral-vibe")
         self.assertEqual(
             self.doctor.check_version(Mock(return_value="2.24.5")),
-            ("FAIL", "vibe-version", "2.24.5 (validated: 3.2.7)"),
+            ("FAIL", "vibe-version", "2.24.5 (validated: 3.2.8)"),
         )
-        for near in ("3.2.6", "3.2.70", "3.2.7.post1", "3.2", "3.2.7 "):
+        for near in ("3.2.7", "3.2.80", "3.2.8.post1", "3.2", "3.2.8 "):
             with self.subTest(installed=near):
                 self.assertEqual(
                     self.doctor.check_version(Mock(return_value=near)),
-                    ("FAIL", "vibe-version", f"{near} (validated: 3.2.7)"),
+                    ("FAIL", "vibe-version", f"{near} (validated: 3.2.8)"),
                 )
         self.assertEqual(
             self.doctor.check_version(Mock(side_effect=PackageNotFoundError("mistral-vibe"))),
@@ -343,8 +343,8 @@ class DoctorFilesTest(unittest.TestCase):
             "vibe-acp-local --doctor",
             "check uv-tool-dir:",
             "vibe-python",
-            "OK   vibe-version: 3.2.7 (validated)",
-            "OK   internals: 22 of 22 present",
+            "OK   vibe-version: 3.2.8 (validated)",
+            "OK   internals: 23 of 23 present",
             "OK   sign-in: authenticated",
             "FAIL",
             "SKIP",
@@ -353,9 +353,9 @@ class DoctorFilesTest(unittest.TestCase):
                 self.assertIn(needle, diagnose)
         install = section("## Install")
         for needle in (
-            "3.2.7",
+            "3.2.8",
             "MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1",
-            "uv tool install mistral-vibe==3.2.7",
+            "uv tool install mistral-vibe==3.2.8",
             "enable_update_checks = false",
         ):
             with self.subTest(section="Install", needle=needle):

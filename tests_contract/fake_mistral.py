@@ -1,4 +1,4 @@
-"""Local fake of the Mistral endpoints that Vibe 2.24.5 calls, for the contract tests only.
+"""Local fake of the Mistral endpoints that Vibe 3.2.8 calls, for the contract tests only.
 
 Standard library only. It listens on 127.0.0.1 with a port the system picks, answers per scenario, and records
 every request (method, path, lower-cased headers, JSON body).

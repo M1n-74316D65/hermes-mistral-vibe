@@ -140,7 +140,8 @@ class AffinityBase(unittest.TestCase):
                 test.events.append("stream")
                 super().__init__(*args, **kwargs)
 
-        return SimpleNamespace(LiveStream=RecordingStream, StreamText=live_stream.StreamText)
+        return SimpleNamespace(LiveStream=RecordingStream, StreamText=live_stream.StreamText,
+                               StreamThought=live_stream.StreamThought)
 
 
 class AffinityTest(AffinityBase):

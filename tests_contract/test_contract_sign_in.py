@@ -96,7 +96,7 @@ class SignInContractCase(VibeContractCase):
         self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
         self.assertTrue(lines[2].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[2][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
-        self.assertEqual(lines[3:6], ["OK   vibe-version: 3.2.7 (validated)", "OK   internals: 22 of 22 present",
+        self.assertEqual(lines[3:6], ["OK   vibe-version: 3.2.8 (validated)", "OK   internals: 23 of 23 present",
                                       f"INFO sign-in-url: {self.fake.base_url}/vibe/sign-in/p1?challenge=abc"])
         match = EXPIRES_LINE.fullmatch(lines[6])
         self.assertIsNotNone(match)

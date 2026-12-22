@@ -30,7 +30,7 @@ SAFE_ENV = {
 }
 
 
-def run_main(argv, installed="3.2.7"):
+def run_main(argv, installed="3.2.8"):
     modules = {}
     for name in MODULE_NAMES:
         module = Mock()
@@ -59,7 +59,7 @@ def run_main(argv, installed="3.2.7"):
 
 class NativeFlagTest(unittest.TestCase):
     def assert_setter_untouched(self, run):
-        """Vibe 3.2.7 keeps a model choice to the session (brief F2): the r2 shim is gone, in every mode."""
+        """Vibe 3.2.8 keeps a model choice to the session (brief F2): the r2 shim is gone, in every mode."""
         self.assertIs(run.installed_setter, run.original_setter)
         self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
@@ -115,7 +115,7 @@ class NativeFlagTest(unittest.TestCase):
     def test_unsupported_version_fails_closed(self):
         run = run_main(["--hermes-native"], installed="2.24.5")
         self.assertIsInstance(run.error, SystemExit)
-        self.assertIn("3.2.7", str(run.error))
+        self.assertIn("3.2.8", str(run.error))
         self.assertIn("2.24.5", str(run.error))
         run.install.assert_not_called()
         run.run_path.assert_not_called()
