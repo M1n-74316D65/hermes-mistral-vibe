@@ -20,7 +20,7 @@ ABOUT = (
     "- Applies the reasoning effort set in Hermes (`/reasoning`, or `agent.reasoning_effort`), on the levels each model offers (thinking off gives the lowest level of a model that cannot turn reasoning off); without one, Vibe's default (`high`) applies.\n"
     "- Bounds each call by the time windows listed under Timeouts, and reports a timeout to Hermes when one of these windows expired, not when one of Vibe's own stall limits ends a reply.\n"
     "- Makes `--hermes-native` a real switch between native and stock modes, based on Thorballer/hermes-mistral-acp#2 by kyoto-aircon.\n"
-    "- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor` and `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen).\n"
+    "- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor`, `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen) and `./vibe-acp-local --sign-out`.\n"
     "- Looks for the plugin's Vibe in a folder of the plugin's own, `~/.local/share/hermes-mistral-acp/tools`, never among uv tools, and gives that Vibe a sign-in folder of the plugin's own, `~/.local/share/hermes-mistral-acp/vibe-home`, as its `VIBE_HOME`, which the launcher sets for that Vibe alone; `MISTRAL_ACP_VIBE_TOOL_DIR` and `MISTRAL_ACP_VIBE_HOME` name other folders, and an install that set `VIBE_HOME` keeps it. When that Vibe is missing or cannot start, Hermes shows one message that names `vibe-acp-local --doctor` and does not retry. `--sign-in` uses Vibe's device code unless `VIBE_CLI_OIDC_FLOW` says otherwise. When Vibe is not signed in, Hermes' message names `vibe-acp-local --sign-in`.\n"
     "- Keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.\n"
     "- Adds contract tests that run the real Vibe 3.2.7 wheel against a local fake Mistral server, and a GitHub Actions workflow.\n"
@@ -47,6 +47,7 @@ HEADINGS = [
     "## Install",
     "## Diagnose",
     "## Machine without a screen",
+    "## Sign out",
     "## Security, privacy and compatibility",
     "## Billing and the `--hermes-native` fallback",
     "## Timeouts",

@@ -17,7 +17,7 @@ What the fork changes:
 - Applies the reasoning effort set in Hermes (`/reasoning`, or `agent.reasoning_effort`), on the levels each model offers (thinking off gives the lowest level of a model that cannot turn reasoning off); without one, Vibe's default (`high`) applies.
 - Bounds each call by the time windows listed under Timeouts, and reports a timeout to Hermes when one of these windows expired, not when one of Vibe's own stall limits ends a reply.
 - Makes `--hermes-native` a real switch between native and stock modes, based on Thorballer/hermes-mistral-acp#2 by kyoto-aircon.
-- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor` and `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen).
+- Starts Vibe with an allowlist of environment variables, so that other providers' keys and Hermes' own variables do not reach it, and adds `./vibe-acp-local --doctor`, `./vibe-acp-local --sign-in` (which can use a device code on a machine without a screen) and `./vibe-acp-local --sign-out`.
 - Looks for the plugin's Vibe in a folder of the plugin's own, `~/.local/share/hermes-mistral-acp/tools`, never among uv tools, and gives that Vibe a sign-in folder of the plugin's own, `~/.local/share/hermes-mistral-acp/vibe-home`, as its `VIBE_HOME`, which the launcher sets for that Vibe alone; `MISTRAL_ACP_VIBE_TOOL_DIR` and `MISTRAL_ACP_VIBE_HOME` name other folders, and an install that set `VIBE_HOME` keeps it. When that Vibe is missing or cannot start, Hermes shows one message that names `vibe-acp-local --doctor` and does not retry. `--sign-in` uses Vibe's device code unless `VIBE_CLI_OIDC_FLOW` says otherwise. When Vibe is not signed in, Hermes' message names `vibe-acp-local --sign-in`.
 - Keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.
 - Adds contract tests that run the real Vibe 3.2.7 wheel against a local fake Mistral server, and a GitHub Actions workflow.
@@ -98,6 +98,25 @@ INFO sign-in-expires: 2026-12-19T14:25:47Z
 Open that URL in a browser on any device, signed in to Mistral, and type the code if the page asks for it (the `sign-in-code` line appears only when Vibe gives one). The command waits up to 15 minutes for the sign-in and ends with the doctor's `sign-in` line, for example `OK   sign-in: authenticated (os_keyring)`; it exits 0 only when that line says `OK`. A URL that is not printable ASCII without spaces is not shown (`FAIL sign-in: unreadable answer`). Anyone who sees the URL or the code before you use them could complete the sign-in into their own account.
 
 The launcher sets `VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1` for Vibe, whatever the environment says: Vibe 3.2.7 then keeps its sign-in in files of `VIBE_HOME` with mode 0600 (`oidc_tokens.json` after a Mistral account sign-in, `.env` for an API key) and does not use the system keychain. Anyone who can read that folder can use the Mistral account it is signed in to. Run `./vibe-acp-local --doctor` in the same context as Hermes to see which sign-in Vibe uses: `vibe_home_env_file` for an API key, `os_keyring` for a Mistral account sign-in (Vibe 3.2.7 gives that older name to a client that does not ask for the newer one, `cli_oidc`, even when the sign-in is kept in a file).
+
+## Sign out
+
+To remove Vibe's sign-in, run `./vibe-acp-local --sign-out` from the plugin's folder, as the user Hermes runs as and with the same `MISTRAL_ACP_VIBE_TOOL_DIR`, `MISTRAL_ACP_VIBE_HOME` and `VIBE_HOME` as Hermes. It finds Vibe and its folder the way `--doctor` does, refuses in the same cases with the same `FAIL` line and exit 1, and prints the same check lines before it changes anything. Read the `check vibe-home` line: it names the folder whose sign-in the command removes and where the launcher found it, and an inherited `VIBE_HOME` or a `MISTRAL_ACP_VIBE_HOME` can name the sign-in of another use of the account. The command then starts the plugin's Vibe as `--doctor` does, asks it whether it is signed in (`_auth/status`), has it sign out (`_auth/signOut`) only when it reports a sign-in that it can remove, asks again, and ends with one `sign-out` line:
+
+```text
+check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin default)
+check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (plugin default)
+OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
+OK   vibe-version: 3.2.7 (validated)
+OK   internals: 22 of 22 present
+OK   sign-out: signed out
+```
+
+- `OK   sign-out: signed out`, exit 0: Vibe 3.2.7 removed its sign-in from that folder (`oidc_tokens.json` after a Mistral account sign-in, the `MISTRAL_API_KEY` line of `.env` for an API key, and `auth_mechanism.json`) and then reports no sign-in.
+- `SKIP sign-out: not signed in`, exit 3: Vibe has no sign-in in that folder, so nothing is signed out (as at any start, Vibe may still create the folder and write its logs there). A second `--sign-out` ends this way.
+- `FAIL sign-out: …`, exit 1: `not available for this sign-in` (Vibe reports a sign-in that its own sign-out does not remove, and nothing is signed out), `not completed` (Vibe refused the sign-out), `still signed in` (Vibe still reports a sign-in afterwards), `no answer` (no answer within 30 seconds) or `unreadable answer`. `SKIP sign-out: Vibe is not usable` follows a failed version or internals check, also with exit 1.
+
+The plugin itself removes no file and prints none of Vibe's answers. What the command removes is the sign-in kept in that folder on this machine, and it promises nothing more. After a Mistral account sign-in, Vibe 3.2.7 also tries to have Mistral revoke it, within 5 seconds, and signs out locally whether or not that works (offline, for instance); the plugin does not check that attempt, so whether Mistral ended the session on its side is not known. The command does not stop a Vibe process that Hermes already runs: such a process may keep using the sign-in it had loaded until it ends.
 
 ## Security, privacy and compatibility
 

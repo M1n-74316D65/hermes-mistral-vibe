@@ -15,8 +15,8 @@ case ${XDG_DATA_HOME:-} in
         esac
         ;;
 esac
-# Every refusal below exits 1 in the report modes (--doctor, --sign-in) and 78 when Hermes starts the
-# launcher, which the plugin reports to Hermes as "Vibe could not start".
+# Every refusal below exits 1 in the report modes (--doctor, --sign-in, --sign-out) and 78 when Hermes
+# starts the launcher, which the plugin reports to Hermes as "Vibe could not start".
 # Vibe is looked for in MISTRAL_ACP_VIBE_TOOL_DIR, else in the plugin's own folder only: never among uv
 # tools, whose Vibe and sign-in may belong to another use of the account.
 tool_root=${MISTRAL_ACP_VIBE_TOOL_DIR:-}
@@ -24,7 +24,7 @@ tool_source=MISTRAL_ACP_VIBE_TOOL_DIR
 case $tool_root in
     "")
         if [ -z "$data_root" ]; then
-            if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+            if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ] || [ "${1:-}" = "--sign-out" ]; then
                 printf '%s\n' 'FAIL vibe-tool-dir: MISTRAL_ACP_VIBE_TOOL_DIR is not set and neither XDG_DATA_HOME nor HOME is an absolute path'
                 exit 1
             fi
@@ -37,7 +37,7 @@ case $tool_root in
     /*)
         ;;
     *)
-        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ] || [ "${1:-}" = "--sign-out" ]; then
             printf '%s\n' 'FAIL vibe-tool-dir: MISTRAL_ACP_VIBE_TOOL_DIR is not an absolute path'
             exit 1
         fi
@@ -69,7 +69,7 @@ case $home_root in
         export VIBE_HOME
         ;;
     *)
-        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+        if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ] || [ "${1:-}" = "--sign-out" ]; then
             printf '%s\n' 'FAIL vibe-home: MISTRAL_ACP_VIBE_HOME is not an absolute path'
             exit 1
         fi
@@ -78,7 +78,7 @@ case $home_root in
         ;;
 esac
 vibe_python="$tool_root/mistral-vibe/bin/python"
-if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ] || [ "${1:-}" = "--sign-out" ]; then
     printf 'check uv-tool-dir: %s (%s)\n' "$tool_root" "$tool_source"
     printf 'check vibe-home: %s (%s)\n' "$home_root" "$home_source"
     if [ ! -x "$vibe_python" ]; then
@@ -92,6 +92,9 @@ if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
             export VIBE_CLI_OIDC_FLOW
         fi
         exec "$vibe_python" -I "$(dirname "$0")/doctor.py" --sign-in
+    fi
+    if [ "$1" = "--sign-out" ]; then
+        exec "$vibe_python" -I "$(dirname "$0")/doctor.py" --sign-out
     fi
     exec "$vibe_python" -I "$(dirname "$0")/doctor.py"
 fi

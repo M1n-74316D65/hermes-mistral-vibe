@@ -7,6 +7,10 @@ while they are imported.
 `vibe-acp-local --sign-in` runs the same checks, then Vibe's delegated browser sign-in: it prints the sign-in URL and
 its expiry (INFO lines, only when the URL is printable ASCII without spaces), waits for the sign-in, and ends with the
 report's sign-in line. Vibe stores the key itself; this process never receives it.
+
+`vibe-acp-local --sign-out` runs the same checks, then Vibe's own sign-out (`_auth/signOut`) on the launcher's Vibe
+process, when Vibe reports a sign-in it can sign out, and ends with one `sign-out` line: exit 0 when Vibe then reports
+no sign-in, 3 when it had none (nothing is changed), 1 otherwise. This process removes no file itself.
 """
 from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
@@ -47,6 +51,8 @@ _USER_CODE = re.compile(r"[!-~]{1,64}")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 HELD_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 _AUTH_STATE = re.compile(r"[a-z_]{1,40}")
+# Exit status of --sign-out by the status of its final line: signed out, nothing to sign out; anything else is 1.
+SIGN_OUT_EXIT = {"OK": 0, "SKIP": 3}
 _session_model_cache = {}
 
 
@@ -316,6 +322,83 @@ def sign_in_mode(report, results):
     return 0 if final[0] == "OK" else 1
 
 
+def read_status(answer):
+    """(authenticated, signOutAvailable) of an `_auth/status` answer when both are booleans, else None."""
+    result = None if "error" in answer else answer.get("result")
+    if not isinstance(result, dict):
+        return None
+    authenticated, available = result.get("authenticated"), result.get("signOutAvailable")
+    if type(authenticated) is not bool or type(available) is not bool:
+        return None
+    return authenticated, available
+
+
+def sign_out():
+    """Sign out through Vibe's own `_auth/signOut` on the launcher's Vibe process; return the final result.
+
+    The child is started like ask_auth_status() starts it (stock mode, this process's environment, stderr
+    discarded). Vibe's `_auth/status` comes first: without a sign-in nothing is asked (SKIP), and a sign-in Vibe
+    cannot sign out is left as it is; otherwise `_auth/signOut`, then `_auth/status` again, which must report no
+    sign-in. Vibe's answers are compared, never printed. The child is ended with _end() on every path, with the stop
+    signals held meanwhile.
+    """
+    child = None
+    try:
+        child = subprocess.Popen([sys.executable, "-I", str(SESSION_MODEL)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            messages = _messages(child.stdout.fileno(), time.monotonic() + SIGN_IN_TIMEOUT)
+            _send(child, 1, "initialize", INIT)
+            _answer(messages, 1)
+            _send(child, 2, "_auth/status", {})
+            before = read_status(_answer(messages, 2))
+            if before is None:
+                return ("FAIL", "sign-out", "unreadable answer")
+            authenticated, available = before
+            if not available:
+                if authenticated:
+                    return ("FAIL", "sign-out", "not available for this sign-in")
+                return ("SKIP", "sign-out", "not signed in")
+            _send(child, 3, "_auth/signOut", {})
+            if "error" in _answer(messages, 3):
+                return ("FAIL", "sign-out", "not completed")
+            _send(child, 4, "_auth/status", {})
+            after = read_status(_answer(messages, 4))
+        except TimeoutError:
+            return ("FAIL", "sign-out", "no answer")
+        if after is None:
+            return ("FAIL", "sign-out", "unreadable answer")
+        if after[0]:
+            return ("FAIL", "sign-out", "still signed in")
+        return ("OK", "sign-out", "signed out")
+    except Exception as exc:
+        return _internal_error("sign-out", exc)
+    finally:
+        if child is not None:
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, HELD_SIGNALS)
+            try:
+                _end(child)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
+def sign_out_mode(report, results):
+    """--sign-out once the checks passed: the check lines at once, the sign-out, its final line."""
+    text, _ = format_report(results)
+    _write_all(report, (text + "\n").encode("utf-8", "backslashreplace"))
+    previous = {signum: signal.signal(signum, _stop) for signum in STOP_SIGNALS
+                if signal.getsignal(signum) == signal.SIG_DFL}
+    try:
+        final = sign_out()
+    finally:
+        for signum, handler in previous.items():
+            if handler is not None:
+                signal.signal(signum, handler)
+    text, _ = format_report([final])
+    _write_all(report, (text + "\n").encode("utf-8", "backslashreplace"))
+    return SIGN_OUT_EXIT.get(final[0], 1)
+
+
 def _write_all(fd, data):
     while data:
         data = data[os.write(fd, data):]
@@ -339,7 +422,11 @@ def main():
         if results[1][0] == "OK" and results[2][0] == "OK":
             if sys.argv[1:] == ["--sign-in"]:
                 return sign_in_mode(report, results)
+            if sys.argv[1:] == ["--sign-out"]:
+                return sign_out_mode(report, results)
             results.append(check_sign_in(ask_auth_status))
+        elif sys.argv[1:] == ["--sign-out"]:
+            results.append(("SKIP", "sign-out", "Vibe is not usable"))
         else:
             results.append(("SKIP", "sign-in", "Vibe is not usable"))
         text, code = format_report(results)
@@ -353,5 +440,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        # Ctrl-C: the child was already ended by ask_auth_status() or sign_in(); exit quietly, no traceback.
+        # Ctrl-C: the child was already ended by ask_auth_status(), sign_in() or sign_out(); exit quietly, no
+        # traceback.
         sys.exit(130)
