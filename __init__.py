@@ -263,7 +263,7 @@ register_provider(MistralACPProfile(
     process_args=_client.default_args,
     login_args=('--sign-in',),
     supports_health_check=False,
-    supports_vision=False,
+    supports_vision=True,
     supports_streaming=True,
     fallback_models=('mistral-large-4-0',),
     model_aliases={},

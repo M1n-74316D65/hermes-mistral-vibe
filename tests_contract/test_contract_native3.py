@@ -307,6 +307,34 @@ class ContractNative3Test(VibeContractCase):
                     self.assertEqual(len(new_posts), 1)
                     self.assertEqual(new_posts[0]["json"]["model"], "mistral-large-4-0")
 
+    def test_image_data_uri_forwarded_and_remote_rejected(self):
+        self.open_session("text")
+        data_url = "data:image/png;base64,iVBORw0KGgo="
+        answer, _ = self.complete_with([
+            {"role": "user", "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ]},
+        ])
+        self.assertNotIn("error", answer)
+        posts = self.fake.completion_posts()
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["json"]["messages"], [
+            {"role": "user", "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ]},
+        ])
+        bad, _ = self.complete_with([
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "https://example.com/nope.png"}},
+            ]},
+        ])
+        self.assertNotIn("result", bad)
+        self.assertEqual(bad["error"]["code"], -32602)
+        self.assertNotIn("nope.png", json.dumps(bad))
+        self.assertEqual(len(self.fake.completion_posts()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

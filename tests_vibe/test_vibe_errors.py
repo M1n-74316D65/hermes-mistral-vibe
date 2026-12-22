@@ -336,7 +336,16 @@ class VibeErrorsTest(unittest.TestCase):
              None, "error", "'messages'", 0),
             ("image part", {"sessionId": "s1", "messages": [{"role": "user", "content": [
                  {"type": "image_url", "image_url": {"url": "data:x"}}]}]},
-             None, "error", "Hermes native Vibe mode currently supports text messages only", 0),
+             None, "error", "Only base64 data:image/... URLs are supported", 0),
+            ("remote image part", {"sessionId": "s1", "messages": [{"role": "user", "content": [
+                 {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}]}]},
+             None, "error", "Only base64 data:image/... URLs are supported", 0),
+            ("valid image part", {"sessionId": "s1", "messages": [{"role": "user", "content": [
+                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]},
+             None, "ok", None, 1),
+            ("input audio part", {"sessionId": "s1", "messages": [{"role": "user", "content": [
+                 {"type": "input_audio", "input_audio": {"data": "AAAA"}}]}]},
+             None, "error", "Unsupported message content part type", 0),
             ("other model", {**base, "model": "other"},
              None, "error", "Vibe runtime did not activate the requested model", 0),
             ("offered model", {**base, "model": "offered-1"},
@@ -353,7 +362,7 @@ class VibeErrorsTest(unittest.TestCase):
             ("unknown session", {**base, "sessionId": "nope"},
              None, "session_not_found", "Session not found: nope", 0),
         ]
-        self.assertEqual(len(cases), 12)
+        self.assertEqual(len(cases), 15)
         for label, params, setup, kind, text, calls in cases:
             with self.subTest(case=label):
                 restore = setup() if setup is not None else None

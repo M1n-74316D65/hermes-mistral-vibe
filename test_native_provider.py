@@ -140,8 +140,83 @@ class NativeProviderTest(unittest.TestCase):
         self.assertEqual(projected[3].content, numbered)
 
     def test_unsupported_multimodal_content_does_not_silently_disappear(self):
-        with self.assertRaisesRegex(ValueError, "text messages only"):
-            prepare_messages([dict(role="user", content=[dict(type="image_url")])], NS)
+        with self.assertRaises(ValueError):
+            prepare_messages([dict(role="user", content=[dict(type="input_audio")])], NS)
+
+    def test_parse_image_url_valid_and_normalized(self):
+        from vibe_native_completion import parse_image_url
+        sample = "iVBORw0KGgo="
+        for raw_mime, expected_mime in (
+            ("image/png", "image/png"),
+            ("image/jpg", "image/jpeg"),
+            ("IMAGE/JPEG", "image/jpeg"),
+            ("image/webp", "image/webp"),
+            ("image/gif", "image/gif"),
+        ):
+            with self.subTest(mime=raw_mime):
+                url = f"data:{raw_mime};base64,iVBO\r\n Rw0K\tGgo="
+                parsed = parse_image_url({"type": "image_url", "image_url": {"url": url}})
+                self.assertEqual(parsed, {"type": "image", "mime_type": expected_mime, "data": sample})
+
+    def test_prepare_messages_preserves_images_for_user_and_tool(self):
+        sample = "iVBORw0KGgo="
+        url = f"data:image/png;base64,{sample}"
+        rows = [
+            {"role": "user", "content": [{"type": "text", "text": "describe"},
+                                         {"type": "image_url", "image_url": {"url": url}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": [
+                {"type": "image_url", "image_url": {"url": url}}]},
+            {"role": "user", "content": [{"type": "text", "text": "line1"},
+                                         {"type": "text", "text": "line2"}]},
+        ]
+        out = prepare_messages(rows, NS)
+        self.assertEqual(out[0].content, [
+            {"type": "text", "text": "describe"},
+            {"type": "image", "mime_type": "image/png", "data": sample},
+        ])
+        self.assertEqual(out[1].content, [
+            {"type": "image", "mime_type": "image/png", "data": sample},
+        ])
+        self.assertEqual(out[2].content, "line1\nline2")
+
+    def test_rejects_unsafe_or_invalid_images_without_echoing_payload(self):
+        from vibe_native_completion import MAX_IMAGE_B64_BYTES
+        secret_b64 = "U0VDUkVUUEFZTE9BRA=="
+        oversized = "A" * (MAX_IMAGE_B64_BYTES + 4)
+        bad_urls = [
+            ("https", f"https://example.com/{secret_b64}.png"),
+            ("http", f"http://example.com/{secret_b64}.png"),
+            ("file", f"file:///etc/passwd/{secret_b64}"),
+            ("svg", f"data:image/svg+xml;base64,{secret_b64}"),
+            ("non_base64", f"data:image/png,{secret_b64}"),
+            ("corrupt_base64", "data:image/png;base64,!!!NOTBASE64!!!"),
+            ("empty_base64", "data:image/png;base64,   \n"),
+            ("oversized", f"data:image/png;base64,{oversized}"),
+        ]
+        for label, url in bad_urls:
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError) as ctx:
+                    prepare_messages([{"role": "user", "content": [
+                        {"type": "image_url", "image_url": {"url": url}}]}], NS)
+                self.assertNotIn(secret_b64, str(ctx.exception))
+                self.assertNotIn("!!!NOTBASE64!!!", str(ctx.exception))
+                self.assertNotIn("AAAA", str(ctx.exception))
+        valid_url = f"data:image/png;base64,{secret_b64}"
+        for role in ("system", "developer", "assistant"):
+            with self.subTest(role=role):
+                with self.assertRaises(ValueError) as ctx:
+                    prepare_messages([{"role": role, "content": [
+                        {"type": "image_url", "image_url": {"url": valid_url}}]}], NS)
+                self.assertNotIn(secret_b64, str(ctx.exception))
+        for bad_part in (
+            {"type": "input_audio", "input_audio": {"data": secret_b64}},
+            {"type": "text", "text": 123},
+            "not-a-dict",
+        ):
+            with self.subTest(bad_part=bad_part):
+                with self.assertRaises(ValueError) as ctx:
+                    prepare_messages([{"role": "user", "content": [bad_part]}], NS)
+                self.assertNotIn(secret_b64, str(ctx.exception))
 
 
 class StableCommandKeyTest(unittest.TestCase):

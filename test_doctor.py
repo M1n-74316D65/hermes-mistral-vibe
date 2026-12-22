@@ -243,7 +243,7 @@ class DoctorFunctionsTest(unittest.TestCase):
         probe = Mock(return_value=[])
         self.assertEqual(
             self.doctor.check_internals(probe),
-            ("OK", "internals", "22 of 22 present"),
+            ("OK", "internals", "23 of 23 present"),
         )
         probe.assert_called_once_with()
         missing = ["mistralai.client.errors:MistralError", "httpx2:TransportError"]

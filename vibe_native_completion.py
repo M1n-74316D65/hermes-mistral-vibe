@@ -1,5 +1,7 @@
 """Opt-in structured completion on the already-authenticated Vibe ACP session."""
 import asyncio
+import base64
+import binascii
 import json
 import math
 import re
@@ -11,6 +13,10 @@ METHOD = "hermes/v1/complete"
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
 _AFFINITY = re.compile(r"[0-9a-f]{64}")
+ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+MAX_IMAGE_B64_BYTES = 20 * 1024 * 1024
+_DATA_IMAGE_RE = re.compile(r"^data:([a-z0-9.+-]+/[a-z0-9.+-]+);base64,(.+)\Z", re.IGNORECASE | re.DOTALL)
+_ASCII_WS = str.maketrans("", "", " \t\r\n")
 # r13b B10: the reasoning word Hermes sends -> the per-call route copy's request_thinking. Every value is a word
 # Vibe 3.2.7 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
 REQUEST_THINKING = {"none": "lowest", "minimal": "low", "low": "low", "medium": "medium", "high": "high",
@@ -46,6 +52,39 @@ def file_result_for_model(raw):
     return json.dumps(result, ensure_ascii=False)
 
 
+def parse_image_url(part):
+    """Validate and normalize an image_url content part holding a base64 data URI.
+
+    Never echoes raw URLs, image bytes, or base64 data in exceptions.
+    """
+    if not isinstance(part, dict) or part.get("type") != "image_url":
+        raise ValueError("Invalid image content part")
+    image_url = part.get("image_url")
+    if not isinstance(image_url, dict):
+        raise ValueError("Invalid image content part")
+    url = image_url.get("url")
+    if not isinstance(url, str):
+        raise ValueError("Invalid image content part")
+    match = _DATA_IMAGE_RE.fullmatch(url)
+    if match is None:
+        raise ValueError("Only base64 data:image/... URLs are supported")
+    mime = match.group(1).lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in ALLOWED_IMAGE_MIMES:
+        raise ValueError("Unsupported image media type")
+    cleaned = match.group(2).translate(_ASCII_WS)
+    if not cleaned:
+        raise ValueError("Empty image data")
+    if len(cleaned) > MAX_IMAGE_B64_BYTES:
+        raise ValueError("Image data exceeds maximum size")
+    try:
+        base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("Invalid base64 image data") from None
+    return {"type": "image", "mime_type": mime, "data": cleaned}
+
+
 def prepare_messages(rows, message_type):
     messages = []
     tool_names = {}
@@ -59,10 +98,29 @@ def prepare_messages(rows, message_type):
         elif role == "tool" and tool_names.get(row.get("tool_call_id")) == "read_file":
             content = file_result_for_model(content)
         if isinstance(content, list):
-            if any(not isinstance(p, dict) or p.get("type") != "text" for p in content):
-                raise ValueError("Hermes native Vibe mode currently supports text messages only")
-            content = "\n".join(p["text"] for p in content)
-        if content is not None and not isinstance(content, str):
+            has_image = False
+            normalized = []
+            for part in content:
+                if not isinstance(part, dict):
+                    raise ValueError("Invalid message content part")
+                kind = part.get("type")
+                if kind == "text":
+                    text = part.get("text")
+                    if not isinstance(text, str):
+                        raise ValueError("Invalid text content part")
+                    normalized.append({"type": "text", "text": text})
+                elif kind == "image_url":
+                    has_image = True
+                    normalized.append(parse_image_url(part))
+                else:
+                    raise ValueError("Unsupported message content part type")
+            if has_image:
+                if role not in ("user", "tool"):
+                    raise ValueError("Images are only supported in user and tool messages")
+                content = normalized
+            else:
+                content = "\n".join(p["text"] for p in normalized)
+        if content is not None and not isinstance(content, (str, list)):
             raise ValueError("Invalid message content")
         messages.append(message_type(
             role="system" if role == "developer" else role,
@@ -189,6 +247,7 @@ def install(agent_class):
     from mistralai.client.errors import MistralError
     from mistralai_vibe_local_harness.protocol import (
         RustCompletionResultToolCallPart,
+        RustImageContentBlock,
         RustMessage,
         RustReasoningPart,
         RustReasoningTextContent,
@@ -317,18 +376,37 @@ def install(agent_class):
                     messages.append(rust_message.validate_python(
                         {"role": "assistant", "content": parts}))
                 elif row.role == "tool":
+                    if isinstance(row.content, list):
+                        tool_content = [
+                            RustImageContentBlock(mime_type=part["mime_type"], data=part["data"])
+                            if part["type"] == "image" else part
+                            for part in row.content
+                        ]
+                    else:
+                        tool_content = ([{"type": "text", "text": row.content}]
+                                        if row.content else [])
                     messages.append(rust_message.validate_python({
                         "role": "tool",
                         "tool_call_id": row.tool_call_id,
                         "name": tool_names.get(row.tool_call_id) or row.name or "tool",
                         "outcome": "success",
-                        "content": ([{"type": "text", "text": row.content}]
-                                    if row.content else []),
+                        "content": tool_content,
                     }))
                 else:
+                    if isinstance(row.content, list):
+                        if row.role != "user":
+                            raise ValueError("Images are only supported in user and tool messages")
+                        if not row.content:
+                            raise ValueError("Empty user message content")
+                        user_content = [
+                            RustImageContentBlock(mime_type=part["mime_type"], data=part["data"])
+                            if part["type"] == "image" else part
+                            for part in row.content
+                        ]
+                    else:
+                        user_content = [{"type": "text", "text": row.content or ""}]
                     messages.append(rust_message.validate_python(
-                        {"role": row.role,
-                         "content": [{"type": "text", "text": row.content or ""}]}))
+                        {"role": row.role, "content": user_content}))
             tools_to_send = [] if choice == "none" else [
                 RustToolDefinition(name=row.function.name,
                                    description=row.function.description,

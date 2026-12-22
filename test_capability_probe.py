@@ -26,6 +26,7 @@ REQUIRED = (
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustImageContentBlock",
     "mistralai_vibe_local_harness.protocol:RustReasoningPart",
     "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
@@ -183,7 +184,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
-        self.assertEqual(len(REQUIRED), 22)
+        self.assertEqual(len(REQUIRED), 23)
         self.assertIs(vibe_session_model.import_module, importlib.import_module)
 
     def test_all_present(self):

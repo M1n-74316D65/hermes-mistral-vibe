@@ -29,6 +29,7 @@ REQUIRED_SYMBOLS = (
     "mistralai_vibe_local_harness.protocol:RustMessage",
     "mistralai_vibe_local_harness.protocol:RustToolDefinition",
     "mistralai_vibe_local_harness.protocol:RustTextContentBlock",
+    "mistralai_vibe_local_harness.protocol:RustImageContentBlock",
     "mistralai_vibe_local_harness.protocol:RustReasoningPart",
     "mistralai_vibe_local_harness.protocol:RustReasoningTextContent",
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",

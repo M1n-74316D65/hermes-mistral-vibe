@@ -36,7 +36,6 @@ CONV_2 = "a" * 64
 METHOD = "hermes/v1/complete"
 STEP1_TEXT = "Hermes native completion requires Vibe's unified session runtime"
 PROMPT_TEXT = "The Vibe agent loop is disabled: Hermes owns the tool loop"
-IMAGE_TEXT = "Hermes native Vibe mode currently supports text messages only"
 FORCE_TEXT = "Mistral Vibe 3.2.7 cannot force a tool choice"
 AUTH_DETAILS = "Mistral Vibe sign-in required"
 API_DETAILS = "Mistral API error"
@@ -707,8 +706,29 @@ class VibeNative3Test(unittest.TestCase):
             ("image_part",
              [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:x"}}]}],
              None),
+            ("user_image_png",
+             [{"role": "user", "content": [
+                 {"type": "text", "text": "see"},
+                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}],
+             [{"role": "user", "content": [
+                 {"type": "text", "text": "see"},
+                 {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}]),
+            ("tool_image_png",
+             [{"role": "user", "content": "shot"},
+              {"role": "tool", "tool_call_id": "c1", "name": "take_shot", "content": [
+                  {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}],
+             [{"role": "user", "content": [{"type": "text", "text": "shot"}]},
+              {"role": "tool", "tool_call_id": "c1", "name": "take_shot", "outcome": "success",
+               "content": [{"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}]),
+            ("remote_image_rejected",
+             [{"role": "user", "content": [
+                 {"type": "image_url", "image_url": {"url": "https://example.com/secret.png"}}]}],
+             None),
+            ("input_audio_rejected",
+             [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "AAAA"}}]}],
+             None),
         ]
-        self.assertEqual(len(cases), 13)
+        self.assertEqual(len(cases), 17)
         for label, messages, expected in cases:
             with self.subTest(case=label):
                 self.reset()
@@ -717,7 +737,8 @@ class VibeNative3Test(unittest.TestCase):
                         self.call(messages=messages, stream=False)
                     self.assertIs(type(ctx.exception), InvalidRequestError)
                     self.assertEqual(ctx.exception.code, -32602)
-                    self.assertEqual(str(ctx.exception), IMAGE_TEXT)
+                    self.assertNotIn("secret.png", str(ctx.exception))
+                    self.assertNotIn("AAAA", str(ctx.exception))
                     self.assertEqual(self.calls, [])
                     continue
                 self.call(messages=messages, stream=False)

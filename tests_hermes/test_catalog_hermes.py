@@ -517,7 +517,7 @@ class ProfileShapeTest(CatalogCase):
         self.assertEqual(REGISTERED.process_args, ("--hermes-native",))
         self.assertEqual(REGISTERED.login_args, ("--sign-in",))
         self.assertIs(REGISTERED.supports_health_check, False)
-        self.assertIs(REGISTERED.supports_vision, False)
+        self.assertIs(REGISTERED.supports_vision, True)
         self.assertIs(REGISTERED.supports_streaming, True)
         self.assertEqual(REGISTERED.fallback_models, ("mistral-large-4-0",))
         self.assertEqual(REGISTERED.model_aliases, {})
