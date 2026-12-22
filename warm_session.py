@@ -277,8 +277,7 @@ class Pool:
                 if stream is not None:
                     stream.attach(worker.abort)
                     attached = True
-                    code = worker.proc.poll()
-                    if getattr(stream, '_closed', False) or (code is not None and code != LAUNCH_REFUSED):
+                    if getattr(stream, '_closed', False):
                         worker.abort()
                         raise
                 session_id = _open_session(worker)

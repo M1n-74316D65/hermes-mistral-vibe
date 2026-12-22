@@ -139,19 +139,20 @@ class PoolTest(unittest.TestCase):
                 self.close_on_second_attach = close_on_second_attach
                 self.attaches = 0
                 self.detaches = 0
+                self._closed = False
 
             def attach(self, cancel):
                 self.attaches += 1
                 if self.close_on_second_attach and self.attaches == 2:
+                    self._closed = True
                     cancel()
 
             def detach(self):
                 self.detaches += 1
                 if self.close_on_detach:
+                    self._closed = True
                     return False
-                if self.close_on_second_attach and self.attaches >= 2:
-                    return False
-                return True
+                return not self._closed
 
         for mode in ('close_on_detach', 'close_on_second_attach'):
             with self.subTest(mode=mode):
@@ -187,6 +188,52 @@ class PoolTest(unittest.TestCase):
                     self.assertEqual(len(created), 2)
                     self.assertTrue(fresh.closed)
                     self.assertEqual(fresh.requests, [])
+
+    def test_cold_replacement_crash_is_not_masked_by_stale_error(self):
+        class OpenStream:
+            def __init__(self):
+                self._closed = False
+
+            def attach(self, cancel):
+                pass
+
+            def detach(self):
+                return True
+
+        pool = Pool(limit=2)
+        self.addCleanup(pool.close)
+        stale = Worker()
+        fresh = Worker()
+        fresh.proc = SimpleNamespace(poll=lambda: 1)
+        created = []
+
+        def create():
+            w = stale if not created else fresh
+            created.append(w)
+            return w
+
+        with pool.lease('k', create, monotonic() + 1, None):
+            pass
+
+        def fail_stale(method, params, *, deadline):
+            stale.requests.append((method, deadline))
+            raise TimeoutError('stale timed out')
+
+        def fail_fresh(method, params, *, deadline):
+            fresh.requests.append((method, deadline))
+            raise RuntimeError('replacement exited 1')
+
+        stale.request = fail_stale
+        fresh.request = fail_fresh
+
+        with self.assertRaisesRegex(RuntimeError, 'replacement exited 1'):
+            with pool.lease('k', create, monotonic() + 2, OpenStream()):
+                self.fail('should not yield crashed replacement')
+        self.assertEqual(len(created), 2)
+        self.assertTrue(stale.closed)
+        self.assertTrue(fresh.closed)
+        self.assertEqual([m for m, _ in fresh.requests], ['initialize'])
+        self.assertNotIn('k', pool.idle)
 
     def test_idle_expiration_closes_only_the_current_idle_worker(self):
         self.assertEqual(self.pool.idle_seconds, 3600)
