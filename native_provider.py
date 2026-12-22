@@ -239,7 +239,7 @@ def client_class(base, stream_context, live, warm=None):
             timeouts = read_timeouts(os.environ)
             affinity = affinity_key()
 
-            def invoke(session, request, sink):
+            def invoke(session, request, sink, *, thoughts=False):
                 self._select_requested_model(session, request, requested)
                 payload = dict(sessionId=session["sessionId"], model=requested, messages=messages or [],
                                tools=tools or [], toolChoice=tool_choice, stream=stream)
@@ -254,9 +254,10 @@ def client_class(base, stream_context, live, warm=None):
                 payload["timeouts"] = dict(timeouts, total=min(86400.0, max(1.0, deadline - monotonic() - 2.0)))
                 if affinity is not None:
                     payload["affinity"] = affinity
-                result = request(METHOD, payload,
-                                 text_parts=live.StreamText(sink) if sink is not None else None,
-                                 thought_parts=live.StreamThought(sink) if sink is not None else None)
+                request_kwargs = dict(text_parts=live.StreamText(sink) if sink is not None else None)
+                if thoughts:
+                    request_kwargs["thought_parts"] = live.StreamThought(sink) if sink is not None else None
+                result = request(METHOD, payload, **request_kwargs)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")
                 response = response_from_wire(result, stream=stream)
@@ -287,7 +288,7 @@ def client_class(base, stream_context, live, warm=None):
                             else:
                                 windows = dict(first_stall_seconds=None, stall_seconds=None)
                             return worker.request(method, params, deadline=deadline, **windows, **kwargs)
-                        result = invoke(worker.session, request, sink)
+                        result = invoke(worker.session, request, sink, thoughts=True)
                         if requested:
                             option = self._model_option(worker.session)
                             option["currentValue"] = requested

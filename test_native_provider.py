@@ -62,7 +62,7 @@ class NativeProviderTest(unittest.TestCase):
             def _session(self, seconds, *, allow_file_requests):
                 if allow_file_requests:
                     raise AssertionError("Native mode must deny ACP filesystem requests")
-                def send(method, params, **options):
+                def send(method, params, *, text_parts=None, reasoning_parts=None):
                     calls.append((method, params))
                     return RESULT
                 yield {"sessionId": "session"}, send
