@@ -183,13 +183,18 @@ class VibeMixedDeltaTest(unittest.TestCase):
         thinking = "inference in progress"
         cases = [
             ("text, reasoning and tool call", ProviderStreamDelta(text="a", reasoning="r", tool_call=True),
-             [(AgentThoughtChunk, "r"), (AgentMessageChunk, "a"), (AgentThoughtChunk, thinking)]),
+             [(AgentThoughtChunk, "r", None),
+              (AgentMessageChunk, "a", None),
+              (AgentThoughtChunk, thinking, {"hermes_keepalive": True})]),
             ("text and reasoning", ProviderStreamDelta(text="a", reasoning="r"),
-             [(AgentThoughtChunk, "r"), (AgentMessageChunk, "a")]),
+             [(AgentThoughtChunk, "r", None),
+              (AgentMessageChunk, "a", None)]),
             ("text and tool call", ProviderStreamDelta(text="a", tool_call=True),
-             [(AgentMessageChunk, "a"), (AgentThoughtChunk, thinking)]),
+             [(AgentMessageChunk, "a", None),
+              (AgentThoughtChunk, thinking, {"hermes_keepalive": True})]),
             ("reasoning and tool call", ProviderStreamDelta(reasoning="r", tool_call=True),
-             [(AgentThoughtChunk, "r"), (AgentThoughtChunk, thinking)]),
+             [(AgentThoughtChunk, "r", None),
+              (AgentThoughtChunk, thinking, {"hermes_keepalive": True})]),
         ]
         self.assertEqual(len(cases), 4)
         for label, delta, expected in cases:
@@ -205,10 +210,11 @@ class VibeMixedDeltaTest(unittest.TestCase):
                 self.assertEqual(len(self.reschedules), 1)
                 updates = self.client.updates
                 self.assertEqual(len(updates), len(expected))
-                for kwargs, (kind, text) in zip(updates, expected):
+                for kwargs, (kind, text, meta) in zip(updates, expected):
                     self.assertEqual(kwargs["session_id"], "s1")
                     self.assertIs(type(kwargs["update"]), kind)
                     self.assertEqual(kwargs["update"].content.text, text)
+                    self.assertEqual(kwargs["update"].field_meta, meta)
                 message_ids = {kwargs["update"].message_id for kwargs in updates}
                 self.assertEqual(len(message_ids), 1)
                 self.assertIsInstance(next(iter(message_ids)), str)

@@ -137,7 +137,8 @@ class Worker:
             return TimeoutError(self.owner._request_error(method, err))
         return RuntimeError(self.owner._request_error(method, err))
 
-    def request(self, method, params, *, deadline, text_parts=None, stall_seconds=None, first_stall_seconds=None):
+    def request(self, method, params, *, deadline, text_parts=None, thought_parts=None,
+                stall_seconds=None, first_stall_seconds=None):
         request_id = next(self.ids)
         window = stall_seconds if first_stall_seconds is None else first_stall_seconds
         progress_deadline = monotonic() + window if window else deadline
@@ -179,6 +180,10 @@ class Worker:
                             window = stall_seconds
                         if kind == 'agent_message_chunk' and text_parts is not None:
                             text_parts.append(text)
+                        elif kind == 'agent_thought_chunk' and thought_parts is not None:
+                            meta = update.get('_meta')
+                            if not (isinstance(meta, dict) and meta.get('hermes_keepalive') is True):
+                                thought_parts.append(text)
                 continue
             if msg.get('id') == request_id:
                 if 'error' in msg:

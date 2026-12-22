@@ -10,12 +10,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIND = ("127.0.0.1", 0)
-SCENARIOS = ("text", "stream", "tool_call", "429_once", "429_always", "drop", "slow", "http_error")
+SCENARIOS = ("text", "stream", "tool_call", "reasoning_tool_call", "429_once", "429_always", "drop", "slow", "http_error")
 COMPLETIONS_PATH = "/v1/chat/completions"
 MANAGED_CONFIG_PATH = "/api/v1/code/managed-config"
 DEFAULT_MODEL = "mistral-vibe-cli-latest"
 USAGE = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
 STREAM_PARTS = ("Hel", "lo ", "world")
+REASONING_TEXT = "Plan "
 TOOL_ARGUMENTS = '{"path": "a.txt"}'
 SLOW_ANSWER_DELAY = 2.0
 SLOW_CHUNK_GAP = 3.0
@@ -41,6 +42,10 @@ def completion(scenario, model, usage=USAGE):
     """The non-streamed chat.completion object of a scenario."""
     if scenario == "tool_call":
         message, finish = {"role": "assistant", "content": "", "tool_calls": [tool_call()]}, "tool_calls"
+    elif scenario == "reasoning_tool_call":
+        message, finish = {"role": "assistant",
+                           "content": [{"type": "thinking", "thinking": [{"type": "text", "text": REASONING_TEXT}]}],
+                           "tool_calls": [tool_call()]}, "tool_calls"
     elif scenario == "stream":
         message, finish = {"role": "assistant", "content": "".join(STREAM_PARTS)}, "stop"
     else:
@@ -62,6 +67,10 @@ def stream_chunks(scenario, model, usage=USAGE):
     """The chunks of a streamed answer, in order; the last one carries finish_reason and usage."""
     if scenario == "tool_call":
         return [chunk(model, {"tool_calls": [tool_call(0)]}), chunk(model, {}, "tool_calls", usage)]
+    if scenario == "reasoning_tool_call":
+        return [chunk(model, {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": REASONING_TEXT}]}]}),
+                chunk(model, {"tool_calls": [tool_call(0)]}),
+                chunk(model, {}, "tool_calls", usage)]
     if scenario == "stream":
         parts = [chunk(model, {"content": part}) for part in STREAM_PARTS[:-1]]
         return parts + [chunk(model, {"content": STREAM_PARTS[-1]}, "stop", usage)]

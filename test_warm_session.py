@@ -52,6 +52,23 @@ class WireWatchdogTest(unittest.TestCase):
         self.assertEqual(result, {'done': True})
         self.assertEqual(text, [])
 
+    def test_thought_forwards_to_thought_parts_but_keepalive_does_not(self):
+        worker = self.worker()
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {'sessionId': 'test',
+            'update': {'sessionUpdate': 'agent_thought_chunk', 'content': {'text': 'real thought'}}}}))
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {'sessionId': 'test',
+            'update': {'sessionUpdate': 'agent_thought_chunk', 'content': {'text': 'inference in progress'},
+                       '_meta': {'hermes_keepalive': True}}}}))
+        worker.inbox.put(json.dumps({'id': 1, 'result': {'done': True}}))
+        text = []
+        thoughts = []
+        with patch('warm_session.monotonic', side_effect=[0, .8, .9, 1.2, 1.3, 2.1]):
+            result = worker.request('_hermes/v1/complete', {'sessionId': 'test'},
+                                    deadline=5, stall_seconds=1, text_parts=text, thought_parts=thoughts)
+        self.assertEqual(result, {'done': True})
+        self.assertEqual(text, [])
+        self.assertEqual(thoughts, ['real thought'])
+
 
 class PoolTest(unittest.TestCase):
     def setUp(self):

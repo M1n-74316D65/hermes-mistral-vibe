@@ -17,6 +17,7 @@ class LiveStream:
         self._cancel = None
         self._model = model
         self._emitted = []
+        self._emitted_reasoning = []
         self._space = ""
         self._hold = False
         context = copy_context()
@@ -36,6 +37,14 @@ class LiveStream:
             if not content.startswith(sent):
                 raise RuntimeError("Vibe ACP final text did not match streamed text")
             choice.delta.content = content[len(sent):] or None
+            sent_reasoning = "".join(self._emitted_reasoning)
+            if sent_reasoning:
+                reasoning = getattr(choice.delta, "reasoning_content", None) or ""
+                if not reasoning.startswith(sent_reasoning):
+                    raise RuntimeError("Vibe ACP final reasoning did not match streamed reasoning")
+                remainder = reasoning[len(sent_reasoning):] or None
+                choice.delta.reasoning_content = remainder
+                choice.delta.reasoning = remainder
             for chunk in chunks:
                 self._send(chunk)
         except Exception as exc:
@@ -62,6 +71,13 @@ class LiveStream:
         visible = text.rstrip()
         self._space = text[len(visible):]
         self._emit_text(visible)
+
+    def thought(self, text):
+        if self._structured and text:
+            self._emitted_reasoning.append(text)
+            self._send(NS(model=self._model, usage=None, choices=[NS(
+                index=0, delta=NS(content=None, reasoning_content=text, reasoning=text), finish_reason=None,
+            )]))
 
     def _emit_text(self, visible):
         if visible:
@@ -128,3 +144,15 @@ class StreamText(list):
     def append(self, text):
         super().append(text)
         self.stream.text(text)
+
+
+class StreamThought(list):
+    """A reasoning sink with the same append contract as Hermes' ACP list."""
+
+    def __init__(self, stream):
+        super().__init__()
+        self.stream = stream
+
+    def append(self, text):
+        super().append(text)
+        self.stream.thought(text)

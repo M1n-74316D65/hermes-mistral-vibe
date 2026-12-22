@@ -254,7 +254,9 @@ def client_class(base, stream_context, live, warm=None):
                 payload["timeouts"] = dict(timeouts, total=min(86400.0, max(1.0, deadline - monotonic() - 2.0)))
                 if affinity is not None:
                     payload["affinity"] = affinity
-                result = request(METHOD, payload, text_parts=live.StreamText(sink) if sink is not None else None)
+                result = request(METHOD, payload,
+                                 text_parts=live.StreamText(sink) if sink is not None else None,
+                                 thought_parts=live.StreamThought(sink) if sink is not None else None)
                 if requested and result.get("model") != requested:
                     raise RuntimeError("Vibe ACP answered with a different model than requested")
                 response = response_from_wire(result, stream=stream)

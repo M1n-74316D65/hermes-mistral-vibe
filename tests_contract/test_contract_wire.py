@@ -224,9 +224,24 @@ class ContractWireTest(VibeContractCase):
                 body = self.fake.completion_posts()[-1]["json"]
                 self.assertEqual(sorted(body), sorted(BODY_KEYS + ["parallel_tool_calls", "tools"]))
                 self.assertEqual(self.updates(notes, "agent_message_chunk"), [])
-                thoughts = [params["update"]["content"]["text"]
-                            for params in self.updates(notes, "agent_thought_chunk")]
-                self.assertEqual(thoughts, ["inference in progress"] if stream else [])
+                thought_updates = [params["update"] for params in self.updates(notes, "agent_thought_chunk")]
+                self.assertEqual([u["content"]["text"] for u in thought_updates],
+                                 ["inference in progress"] if stream else [])
+                if stream:
+                    self.assertEqual(thought_updates[0].get("_meta"), {"hermes_keepalive": True})
+
+    def test_reasoning_and_tool_call_keepalive_meta(self):
+        self.open_session("reasoning_tool_call")
+        answer, _, notes = self.complete(True, tools=[READ_FILE_TOOL])
+        self.assertNotIn("error", answer)
+        result = answer["result"]
+        self.assertEqual(result["message"]["reasoning_content"], fake_mistral.REASONING_TEXT)
+        self.assertEqual(len(result["message"]["tool_calls"]), 1)
+        thought_updates = [params["update"] for params in self.updates(notes, "agent_thought_chunk")]
+        self.assertEqual([u["content"]["text"] for u in thought_updates],
+                         [fake_mistral.REASONING_TEXT, "inference in progress"])
+        self.assertFalse((thought_updates[0].get("_meta") or {}).get("hermes_keepalive"))
+        self.assertEqual(thought_updates[1].get("_meta"), {"hermes_keepalive": True})
 
     def test_requests_stay_local_and_carry_the_test_key(self):
         self.open_session("text")

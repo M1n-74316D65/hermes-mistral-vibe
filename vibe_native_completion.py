@@ -407,7 +407,8 @@ def install(agent_class):
                 # A tool-call delta still resets the stall watchdog; the client shows a keepalive.
                 await agent.client.session_update(session_id=session.id, update=AgentThoughtChunk(
                     session_update="agent_thought_chunk", message_id=stream_id,
-                    content=TextContentBlock(type="text", text="inference in progress")))
+                    content=TextContentBlock(type="text", text="inference in progress"),
+                    field_meta={"hermes_keepalive": True}))
 
         async def on_retry(retry):
             # The harness replays a restarted stream from its first delta through on_delta (mistral.py:141, 271-277),

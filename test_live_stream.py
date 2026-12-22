@@ -78,3 +78,71 @@ class LiveStreamTest(unittest.TestCase):
         self.addCleanup(stream.close)
         with self.assertRaisesRegex(TimeoutError, "ACP timeout"):
             next(stream)
+
+    def test_reasoning_streams_live_and_deduplicates_final_chunk(self):
+        saw_reasoning = Event()
+
+        def produce(stream):
+            stream.thought("Think ")
+            self.assertTrue(saw_reasoning.wait(5), "consumer never received live reasoning")
+            stream.text("Ans")
+            return [
+                NS(model="model", usage=None, choices=[NS(index=0, delta=NS(
+                    content="Answer", reasoning_content="Think more", reasoning="Think more",
+                    tool_calls=None), finish_reason="stop")]),
+                NS(model="model", usage=14, choices=[]),
+            ]
+
+        stream = LiveStream(produce, "model", structured=True)
+        self.addCleanup(stream.close)
+        first = next(stream)
+        self.assertIsNone(first.usage)
+        self.assertIsNone(first.choices[0].delta.content)
+        self.assertEqual(first.choices[0].delta.reasoning_content, "Think ")
+        self.assertEqual(first.choices[0].delta.reasoning, "Think ")
+        saw_reasoning.set()
+        live_text, final, usage = list(stream)
+        self.assertEqual(live_text.choices[0].delta.content, "Ans")
+        self.assertEqual(final.choices[0].delta.content, "wer")
+        self.assertEqual(final.choices[0].delta.reasoning_content, "more")
+        self.assertEqual(final.choices[0].delta.reasoning, "more")
+        self.assertEqual(usage.usage, 14)
+
+    def test_reasoning_only_with_tool_call_does_not_duplicate(self):
+        def produce(stream):
+            stream.thought("Plan")
+            return [
+                NS(model="model", usage=None, choices=[NS(index=0, delta=NS(
+                    content=None, reasoning_content="Plan", reasoning="Plan",
+                    tool_calls=["tool"]), finish_reason="tool_calls")]),
+                NS(model="model", usage=14, choices=[]),
+            ]
+
+        stream = LiveStream(produce, "model", structured=True)
+        self.addCleanup(stream.close)
+        early, final, usage = list(stream)
+        self.assertEqual(early.choices[0].delta.reasoning_content, "Plan")
+        self.assertEqual(early.choices[0].delta.reasoning, "Plan")
+        self.assertIsNone(early.choices[0].delta.content)
+        self.assertIsNone(final.choices[0].delta.reasoning_content)
+        self.assertIsNone(final.choices[0].delta.reasoning)
+        self.assertIsNone(final.choices[0].delta.content)
+        self.assertEqual(final.choices[0].delta.tool_calls, ["tool"])
+        self.assertEqual(usage.usage, 14)
+
+    def test_reasoning_mismatch_raises(self):
+        def produce(stream):
+            stream.thought("A")
+            return [
+                NS(model="model", usage=None, choices=[NS(index=0, delta=NS(
+                    content=None, reasoning_content="B", reasoning="B",
+                    tool_calls=None), finish_reason="stop")]),
+                NS(model="model", usage=14, choices=[]),
+            ]
+
+        stream = LiveStream(produce, "model", structured=True)
+        self.addCleanup(stream.close)
+        first = next(stream)
+        self.assertEqual(first.choices[0].delta.reasoning_content, "A")
+        with self.assertRaisesRegex(RuntimeError, "Vibe ACP final reasoning did not match streamed reasoning"):
+            next(stream)

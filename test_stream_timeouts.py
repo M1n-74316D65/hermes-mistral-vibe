@@ -244,8 +244,9 @@ class TimeoutsTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         method, _, kwargs = calls[0]
         self.assertEqual(method, native_provider.METHOD)
-        self.assertEqual({k: v for k, v in kwargs.items() if k != "text_parts"},
+        self.assertEqual({k: v for k, v in kwargs.items() if k not in ("text_parts", "thought_parts")},
                          {"deadline": 160.0, "stall_seconds": None, "first_stall_seconds": None})
+        self.assertIsNone(kwargs["thought_parts"])
         self.assertIs(type(kwargs["deadline"]), float)
         self.assertFalse(hasattr(native_provider, "STALL_SECONDS"))
 
