@@ -15,25 +15,24 @@ case ${XDG_DATA_HOME:-} in
         esac
         ;;
 esac
+# Every refusal below exits 1 in the report modes (--doctor, --sign-in) and 78 when Hermes starts the
+# launcher, which the plugin reports to Hermes as "Vibe could not start".
+# Vibe is looked for in MISTRAL_ACP_VIBE_TOOL_DIR, else in the plugin's own folder only: never among uv
+# tools, whose Vibe and sign-in may belong to another use of the account.
 tool_root=${MISTRAL_ACP_VIBE_TOOL_DIR:-}
 tool_source=MISTRAL_ACP_VIBE_TOOL_DIR
 case $tool_root in
     "")
-        if [ -n "$data_root" ] && [ -x "$data_root/tools/mistral-vibe/bin/python" ]; then
-            tool_root=$data_root/tools
-            tool_source='plugin default'
-        else
-            tool_root=${UV_TOOL_DIR:-}
-            tool_source=UV_TOOL_DIR
-            if [ -z "$tool_root" ] && command -v uv >/dev/null 2>&1; then
-                tool_root=$(uv tool dir 2>/dev/null) || tool_root=
-                tool_source='uv tool dir'
+        if [ -z "$data_root" ]; then
+            if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
+                printf '%s\n' 'FAIL vibe-tool-dir: MISTRAL_ACP_VIBE_TOOL_DIR is not set and neither XDG_DATA_HOME nor HOME is an absolute path'
+                exit 1
             fi
-            if [ -z "$tool_root" ]; then
-                tool_root=${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools
-                tool_source=default
-            fi
+            printf '%s\n' 'MISTRAL_ACP_VIBE_TOOL_DIR is not set and neither XDG_DATA_HOME nor HOME is an absolute path' >&2
+            exit 78
         fi
+        tool_root=$data_root/tools
+        tool_source='plugin default'
         ;;
     /*)
         ;;
@@ -43,11 +42,11 @@ case $tool_root in
             exit 1
         fi
         printf '%s\n' 'MISTRAL_ACP_VIBE_TOOL_DIR is not an absolute path' >&2
-        exit 1
+        exit 78
         ;;
 esac
-# The Vibe home: MISTRAL_ACP_VIBE_HOME, else an inherited VIBE_HOME, else the plugin's own folder for
-# the plugin's own Vibe, else Vibe's default (~/.vibe). The launcher exports VIBE_HOME for Vibe's process only.
+# The Vibe home: MISTRAL_ACP_VIBE_HOME, else an inherited VIBE_HOME, else the plugin's own folder, else
+# Vibe's default (~/.vibe). The launcher exports VIBE_HOME for Vibe's process only.
 home_root=${MISTRAL_ACP_VIBE_HOME:-}
 home_source=MISTRAL_ACP_VIBE_HOME
 case $home_root in
@@ -55,8 +54,7 @@ case $home_root in
         if [ -n "${VIBE_HOME:-}" ]; then
             home_root=$VIBE_HOME
             home_source=VIBE_HOME
-        elif [ -n "$data_root" ] && { [ "$tool_source" = MISTRAL_ACP_VIBE_TOOL_DIR ] ||
-                [ "$tool_source" = 'plugin default' ]; }; then
+        elif [ -n "$data_root" ]; then
             home_root=$data_root/vibe-home
             home_source='plugin default'
             VIBE_HOME=$home_root
@@ -76,7 +74,7 @@ case $home_root in
             exit 1
         fi
         printf '%s\n' 'MISTRAL_ACP_VIBE_HOME is not an absolute path' >&2
-        exit 1
+        exit 78
         ;;
 esac
 vibe_python="$tool_root/mistral-vibe/bin/python"
@@ -99,6 +97,6 @@ if [ "${1:-}" = "--doctor" ] || [ "${1:-}" = "--sign-in" ]; then
 fi
 if [ ! -x "$vibe_python" ]; then
     printf 'Vibe not found at %s (%s)\n' "$vibe_python" "$tool_source" >&2
-    exit 1
+    exit 78
 fi
 exec "$vibe_python" -I "$(dirname "$0")/vibe_session_model.py" "$@"

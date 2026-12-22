@@ -456,14 +456,14 @@ class Launcher3Test(SignInCase):
                  if isinstance(node, ast.Assign) and len(node.targets) == 1
                  and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "missing_command_hint"
                  and isinstance(node.value, ast.Constant)]
-        self.assertEqual(hints, ["Install the supported Vibe version: uv tool install mistral-vibe==3.2.7."])
+        self.assertEqual(hints, ["The plugin's launcher vibe-acp-local is missing: reinstall the plugin."])
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("      - name: Vibe venv (hashed Vibe 3.2.7)\n", workflow)
         self.assertIn("      - name: Contract tests (real Vibe 3.2.7, local fake Mistral server)\n", workflow)
         self.assertNotIn("2.24.5", workflow)
         # e52a1b5's bytes with only the two step names changed (N14); __init__.py changed again in r12.
         expected = {
-            ".github/workflows/ci.yml": "17be2484114cc723479429c106737ef16fe602b41caa8bc78ce617f81fce341f",
+            ".github/workflows/ci.yml": "ba0f589a9a51bc281ae3a2ff4fc462be0d85f7e5c097d2fb85b3c71c8e973659",
         }
         self.assertEqual(len(expected), 1)
         for rel, digest in expected.items():

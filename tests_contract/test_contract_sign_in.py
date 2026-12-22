@@ -76,7 +76,7 @@ class SignInContractCase(VibeContractCase):
         (self.vibe_home / "config.toml").write_text(CONFIG.format(base=fake.base_url), encoding="utf-8")
         (self.tools / "mistral-vibe").symlink_to(sys.prefix)
         return {"HOME": str(home), "PATH": "/usr/bin:/bin", "VIBE_HOME": str(self.vibe_home),
-                "VIBE_TEST_DISABLE_KEYRING": "1", "UV_TOOL_DIR": str(self.tools)}
+                "VIBE_TEST_DISABLE_KEYRING": "1", "MISTRAL_ACP_VIBE_TOOL_DIR": str(self.tools)}
 
     def sign_in(self, outcome, extra_env=None):
         """`vibe-acp-local --sign-in` against a fake whose sign-in ends with `outcome`; return (result, start time)."""
@@ -92,7 +92,7 @@ class SignInContractCase(VibeContractCase):
         """The eight report lines: the two launcher checks, the three doctor checks, the two INFO lines, `last`."""
         lines = result.stdout.splitlines()
         self.assertEqual(len(lines), 8)
-        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} (UV_TOOL_DIR)")
+        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tools} (MISTRAL_ACP_VIBE_TOOL_DIR)")
         self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
         self.assertTrue(lines[2].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[2][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))

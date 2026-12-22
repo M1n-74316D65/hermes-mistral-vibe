@@ -145,9 +145,11 @@ class LauncherToolDirTest(LauncherCase):
 
     def test_empty_variable_is_unset(self):
         root = str(ROOT)
-        # (a) UV_TOOL_DIR holds a fake Python.
+        # (a) the plugin's default folder holds a fake Python; UV_TOOL_DIR holds another, which is never taken.
         uvt = self.tmp + "/uvt"
         self.fake_python(uvt)
+        plugin = self.home + "/.local/share/hermes-mistral-acp/tools"
+        self.fake_python(plugin)
         base = self.env(UV_TOOL_DIR=uvt)
         for args in (["--doctor"], ["--sign-in"], [], ["--hermes-native"]):
             with self.subTest(setup="UV_TOOL_DIR", args=args):
@@ -157,13 +159,13 @@ class LauncherToolDirTest(LauncherCase):
                                  (empty.returncode, empty.stdout, empty.stderr))
                 if args == ["--doctor"]:
                     expected = (
-                        f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\n"
-                        "check vibe-home: ~/.vibe (Vibe default)\n"
-                        f"{uvt}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n"
+                        f"check uv-tool-dir: {plugin} (plugin default)\n"
+                        f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n"
+                        f"{plugin}/mistral-vibe/bin/python\n-I\n{root}/doctor.py\n"
                     )
                     self.assertEqual((without.returncode, without.stdout, without.stderr), (0, expected, ""))
                     self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (0, expected, ""))
-        # (b) no UV_TOOL_DIR: the fake uv on PATH answers `uv tool dir`.
+        # (b) no UV_TOOL_DIR: the fake uv on PATH would answer `uv tool dir`, and is never asked.
         self.fake_python(self.uv_dir)
         base = self.env()
         for args in (["--doctor"], ["--sign-in"], [], ["--hermes-native"]):
@@ -173,9 +175,10 @@ class LauncherToolDirTest(LauncherCase):
                 self.assertEqual((without.returncode, without.stdout, without.stderr),
                                  (empty.returncode, empty.stdout, empty.stderr))
                 if args == ["--doctor"]:
-                    prefix = f"check uv-tool-dir: {self.uv_dir} (uv tool dir)\n"
+                    prefix = f"check uv-tool-dir: {plugin} (plugin default)\n"
                     self.assertTrue(without.stdout.startswith(prefix))
                     self.assertTrue(empty.stdout.startswith(prefix))
+        self.assertFalse(self.uv_called())
         # (c) no uv on PATH: the default folder, and no Python anywhere.
         xdg = self.tmp + "/xdg"
         base = self.env(PATH="/usr/bin:/bin", XDG_DATA_HOME=xdg)
@@ -187,15 +190,15 @@ class LauncherToolDirTest(LauncherCase):
                                  (empty.returncode, empty.stdout, empty.stderr))
                 if args == ["--doctor"]:
                     expected = (
-                        f"check uv-tool-dir: {xdg}/uv/tools (default)\n"
-                        "check vibe-home: ~/.vibe (Vibe default)\n"
-                        f"FAIL vibe-python: not found at {xdg}/uv/tools/mistral-vibe/bin/python\n"
+                        f"check uv-tool-dir: {xdg}/hermes-mistral-acp/tools (plugin default)\n"
+                        f"check vibe-home: {xdg}/hermes-mistral-acp/vibe-home (plugin default)\n"
+                        f"FAIL vibe-python: not found at {xdg}/hermes-mistral-acp/tools/mistral-vibe/bin/python\n"
                     )
                     self.assertEqual((without.returncode, without.stdout, without.stderr), (1, expected, ""))
                     self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, expected, ""))
                 if args == []:
-                    self.assertEqual((without.returncode, without.stdout, without.stderr), (1, "", f"Vibe not found at {xdg}/uv/tools/mistral-vibe/bin/python (default)\n"))
-                    self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, "", f"Vibe not found at {xdg}/uv/tools/mistral-vibe/bin/python (default)\n"))
+                    self.assertEqual((without.returncode, without.stdout, without.stderr), (78, "", f"Vibe not found at {xdg}/hermes-mistral-acp/tools/mistral-vibe/bin/python (plugin default)\n"))
+                    self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (78, "", f"Vibe not found at {xdg}/hermes-mistral-acp/tools/mistral-vibe/bin/python (plugin default)\n"))
 
     def test_relative_variable_is_refused(self):
         self.fake_python(self.cwd + "/rel/tools")
@@ -217,7 +220,7 @@ class LauncherToolDirTest(LauncherCase):
             for args in ([], ["--hermes-native"], ["--setup"], ["--sign-inx"],
                          ["--hermes-native", "--doctor"], ["--setup", "--sign-in"]):
                 with self.subTest(value=value, args=args):
-                    self.assert_run(self.run_launcher(args, env), 1, "", RELATIVE_MESSAGE)
+                    self.assert_run(self.run_launcher(args, env), 78, "", RELATIVE_MESSAGE)
         self.assertEqual(self.ran_files(), [])
         self.assertFalse(self.uv_called())
 
@@ -246,12 +249,13 @@ class LauncherToolDirTest(LauncherCase):
             for args in ([], ["--hermes-native"]):
                 with self.subTest(folder=folder, args=args):
                     self.assert_run(
-                        self.run_launcher(args, env), 1, "",
+                        self.run_launcher(args, env), 78, "",
                         f"Vibe not found at {folder}/mistral-vibe/bin/python (MISTRAL_ACP_VIBE_TOOL_DIR)\n")
         self.assertEqual(self.ran_files(), [])
         self.assertFalse(self.uv_called())
-        self.assert_run(self.run_launcher([], self.env(UV_TOOL_DIR=empty)), 1, "",
-                        f"Vibe not found at {empty}/mistral-vibe/bin/python (UV_TOOL_DIR)\n")
+        self.assert_run(self.run_launcher([], self.env(UV_TOOL_DIR=empty)), 78, "",
+                        f"Vibe not found at {self.home}/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python "
+                        "(plugin default)\n")
 
     def test_value_is_not_evaluated(self):
         names = [
@@ -551,7 +555,9 @@ LINE_17 = ("Select **Mistral Vibe (subscription)** in `/model`, or use `hermes -
            "t. A model Vibe does not offer is refused before any call to Mistral, with Hermes' `model_not_found`"
            " verdict, rather than silently switched; the refusal message lists the ids Vibe offers.")
 DIAGNOSE_TOOL_DIR = ("- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it "
-                     "(`MISTRAL_ACP_VIBE_TOOL_DIR`, `plugin default`, `UV_TOOL_DIR`, `uv tool dir` or `default`).")
+                     "(`MISTRAL_ACP_VIBE_TOOL_DIR` or `plugin default`). Without `MISTRAL_ACP_VIBE_TOOL_DIR`, when "
+                     "neither `XDG_DATA_HOME` nor `HOME` is an absolute path, there is no default folder: the report is "
+                     "then the one line `FAIL vibe-tool-dir`.")
 DIAGNOSE_PYTHON = ("- `vibe-python`: Vibe's own Python, which runs the plugin's launcher. `FAIL` means Vibe is not "
                    "installed in that folder, as a uv tool or as a `mistral-vibe` virtual environment.")
 OLD_DIAGNOSE_TOOL_DIR = "- `check uv-tool-dir`: the folder where the launcher looks for Vibe, and how it found it (`UV_TOOL_DIR`, `uv tool dir` or `default`)."

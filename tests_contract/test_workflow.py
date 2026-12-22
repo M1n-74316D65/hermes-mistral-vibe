@@ -163,7 +163,7 @@ class WorkflowTest(unittest.TestCase):
             'T="$(mktemp -d)"',
             'mkdir "$T/tools" "$T/vibe-home"',
             'ln -s "$PWD/.venv-latest" "$T/tools/mistral-vibe"',
-            'UV_TOOL_DIR="$T/tools" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1 ./vibe-acp-local --doctor',
+            'MISTRAL_ACP_VIBE_TOOL_DIR="$T/tools" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1 ./vibe-acp-local --doctor',
         ])
         self.assertEqual(len(steps), 4)
 

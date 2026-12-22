@@ -36,6 +36,9 @@ REQUIRED_SYMBOLS = (
     "httpx2:TransportError",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
+# The exit status of this file run as a script when main() refuses to start Vibe: the plugin reports it to Hermes
+# as "Vibe could not start".
+LAUNCH_REFUSED = 78
 # The only inherited variables the Vibe process keeps: main() drops every other one before Vibe starts, so other
 # providers' keys, Hermes' own variables and VIBE_* overrides never reach Vibe; proxy and certificate settings do.
 # VIBE_CLI_OIDC_FLOW passes unchanged: it picks Vibe's sign-in flow (`device` shows a code), and Vibe refuses any value
@@ -48,6 +51,11 @@ ENV_ALLOWLIST = frozenset({
 })
 ENV_ALLOWED_PREFIXES = ("LC_",)
 _NOT_IMPORTED = object()
+
+
+class LaunchRefused(SystemExit):
+    """main() refuses to start Vibe; the text is the reason. Run as a script, the reason goes to stderr and the exit
+    status is LAUNCH_REFUSED."""
 
 
 def probe_symbols():
@@ -85,12 +93,12 @@ def main():
     try:
         installed = version("mistral-vibe")
     except PackageNotFoundError:
-        raise SystemExit(
+        raise LaunchRefused(
             f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: {_validated()}."
         ) from None
     validated = installed in VALIDATED_VERSIONS
     if not validated and os.environ.get("MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE") != "1":
-        raise SystemExit(
+        raise LaunchRefused(
             f"Mistral Vibe {installed} is not validated with this plugin (validated: {_validated()}). "
             f"Install {SUPPORTED_VERSION}, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
         )
@@ -98,7 +106,7 @@ def main():
     if not any(flag in sys.argv[1:] for flag in INFO_FLAGS):
         missing = probe_symbols()
         if missing:
-            raise SystemExit(
+            raise LaunchRefused(
                 f"Mistral Vibe {installed} lacks internals this plugin needs: {', '.join(missing)} "
                 f"(validated: {_validated()})."
             )
@@ -143,4 +151,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LaunchRefused as refusal:
+        print(refusal, file=sys.stderr)
+        raise SystemExit(LAUNCH_REFUSED) from None

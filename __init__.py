@@ -52,22 +52,38 @@ def _load_sibling(name):
     return module
 
 
+# What Hermes shows when the plugin refused to start Vibe: a fixed text, no path, no value read from the
+# environment, true for every refusal that exits with LAUNCH_REFUSED.
+NOT_STARTED_MESSAGE = (
+    "Mistral Vibe could not start. The plugin did not start it, for one of these reasons: no Vibe where the "
+    "plugin looks for it, a Vibe version not validated with the plugin, Vibe internals the plugin needs are "
+    "missing, MISTRAL_ACP_VIBE_TOOL_DIR or MISTRAL_ACP_VIBE_HOME is not an absolute path, or there is no default "
+    "folder because neither XDG_DATA_HOME nor HOME is an absolute path. Run vibe-acp-local --doctor from the "
+    "plugin's folder, with the environment Hermes runs in, to see which, and see the Install section of the "
+    "plugin's README.")
+
+
 class VibeModelNotOffered(RuntimeError):
     """The requested model is not one this Vibe session offers."""
 
 
 def classify_vibe_error(error, **context):
-    """Hermes' provider-profile hook: model_not_found for this plugin's model refusal, else None.
+    """Hermes' provider-profile hook: model_not_found for this plugin's model refusal, a fixed message without
+    retry or fallback when the plugin refused to start Vibe, else None.
 
     Only the class of `error` is read (never its text, which holds untrusted model ids); the other arguments are
     ignored. It never raises and logs nothing, and every call returns a new dict.
     """
     try:
         refused = isinstance(error, VibeModelNotOffered)
+        not_started = isinstance(error, _warm.VibeNotStarted)
     except Exception:
         return None
     if refused:
         return {'reason': 'model_not_found', 'retryable': False, 'should_fallback': True}
+    if not_started:
+        return {'reason': 'format_error', 'retryable': False, 'should_fallback': False,
+                'error_context': {'display_message': NOT_STARTED_MESSAGE}}
     return None
 
 
@@ -77,7 +93,7 @@ class VibeTransport(ACPClient):
     marker_base_url = 'process://mistral-vibe-native'
     placeholder_model = 'mistral-acp'
     label = 'Mistral Vibe ACP'
-    missing_command_hint = 'Install the supported Vibe version: uv tool install mistral-vibe==3.2.7.'
+    missing_command_hint = "The plugin's launcher vibe-acp-local is missing: reinstall the plugin."
     auth_required_hint = ("Sign in with the plugin's launcher: vibe-acp-local --sign-in, from the plugin's "
                           "folder (see its README).")
 
@@ -128,7 +144,8 @@ class VibeTransport(ACPClient):
 
 _STREAM = ContextVar('mistral_acp_stream', default=None)
 _native = _load_sibling('native_provider')
-_client = _native.client_class(VibeTransport, _STREAM, _load_sibling('live_stream'), _load_sibling('warm_session'))
+_warm = _load_sibling('warm_session')
+_client = _native.client_class(VibeTransport, _STREAM, _load_sibling('live_stream'), _warm)
 
 
 def _discover():

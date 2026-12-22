@@ -32,6 +32,14 @@ class VibeBackendError(RuntimeError):
         self.body = body
 
 
+class VibeNotStarted(RuntimeError):
+    """The plugin refused to start Vibe: its process ended with LAUNCH_REFUSED before any line of it was read."""
+
+
+# The exit status of vibe-acp-local and vibe_session_model.py when they refuse to start Vibe.
+LAUNCH_REFUSED = 78
+
+
 class VibeConnectionError(RuntimeError):
     """A Mistral network failure that Vibe reported without an HTTP status.
 
@@ -44,6 +52,8 @@ _TIMEOUT_NAMES = ('total', 'firstToken', 'idle')
 
 
 class Worker:
+    answered = False  # True once a request read a line Vibe wrote on stdout
+
     def __init__(self, owner):
         self.owner = owner
         self.proc = owner._spawn()
@@ -81,6 +91,13 @@ class Worker:
     def _failed(self):
         self.errors.join(timeout=0.2)
         text = '\n'.join(self.stderr)
+        if not self.answered:
+            code = self.proc.poll()
+            if code is None:
+                with suppress(Exception):
+                    code = self.proc.wait(timeout=0.5)
+            if code == LAUNCH_REFUSED:
+                return VibeNotStarted(f'{self.owner.label} could not start Vibe: {text or code}')
         return RuntimeError(self.owner.early_exit_error(text) or
                             f'{self.owner.label} worker exited: {text or self.proc.poll()}')
 
@@ -133,6 +150,7 @@ class Worker:
                 break
             if line is _EOF:
                 raise self._failed()
+            self.answered = True
             try:
                 msg = json.loads(line)
             except (ValueError, RecursionError):

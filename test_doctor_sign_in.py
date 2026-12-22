@@ -38,7 +38,7 @@ FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status
 # r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines;
 # r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7); r14 adds the `check vibe-home`
 # line and its explanation, and names `plugin default` among the sources.
-DIAGNOSE_SHA256 = "8d58d6c481d5ca5133d43544a5eac5a0e307b4efb49281d246f350312b089cbd"
+DIAGNOSE_SHA256 = "a09077f4729a64f1229305e97125cb9b377f2927a40ba68d41ff11afc14e5890"
 FAKE_AGENT = r'''import atexit
 import json
 import logging

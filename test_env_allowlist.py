@@ -387,8 +387,9 @@ class LauncherSignInTest(unittest.TestCase):
 
     def test_launcher_sign_in_exec_line(self):
         write_script(self.tool / "mistral-vibe" / "bin" / "python", FAKE_PYTHON)
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "UV_TOOL_DIR": str(self.tool)}
-        check = f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)\ncheck vibe-home: ~/.vibe (Vibe default)\n"
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "MISTRAL_ACP_VIBE_TOOL_DIR": str(self.tool)}
+        check = (f"check uv-tool-dir: {self.tool} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+                 f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n")
         cases = [
             (["--sign-in"], check + f"-I\n{ROOT}/doctor.py\n--sign-in\n"),
             (["--sign-in", "--extra"], check + f"-I\n{ROOT}/doctor.py\n--sign-in\n"),
@@ -408,8 +409,9 @@ class LauncherSignInTest(unittest.TestCase):
                 self.assertEqual(result.stdout, expected)
 
     def test_launcher_sign_in_without_vibe_python(self):
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "UV_TOOL_DIR": str(self.tool)}
-        check = f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)\ncheck vibe-home: ~/.vibe (Vibe default)\n"
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "MISTRAL_ACP_VIBE_TOOL_DIR": str(self.tool)}
+        check = (f"check uv-tool-dir: {self.tool} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+                 f"check vibe-home: {self.home}/.local/share/hermes-mistral-acp/vibe-home (plugin default)\n")
         for args in (["--sign-in"], ["--sign-in", "--extra"]):
             with self.subTest(args=args):
                 result = self.run_launcher(args, env)
@@ -422,9 +424,10 @@ class LauncherSignInTest(unittest.TestCase):
         for args in (["--sign-inx"], ["--SIGN-IN"], ["--hermes-native", "--sign-in"]):
             with self.subTest(args=args):
                 result = self.run_launcher(args, env)
-                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.returncode, 78)
                 self.assertEqual(result.stdout, "")
-                self.assertEqual(result.stderr, f"Vibe not found at {self.tool}/mistral-vibe/bin/python (UV_TOOL_DIR)\n")
+                self.assertEqual(result.stderr,
+                                 f"Vibe not found at {self.tool}/mistral-vibe/bin/python (MISTRAL_ACP_VIBE_TOOL_DIR)\n")
 
 
 if __name__ == "__main__":

@@ -100,7 +100,7 @@ class ContractLifecycleTest(VibeContractCase):
         (vibe_home / "config.toml").write_text(CONFIG.format(base=self.fake.base_url), encoding="utf-8")
         (tools / "mistral-vibe").symlink_to(sys.prefix)
         env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "VIBE_HOME": str(vibe_home),
-               "VIBE_TEST_DISABLE_KEYRING": "1", "UV_TOOL_DIR": str(tools)}
+               "VIBE_TEST_DISABLE_KEYRING": "1", "MISTRAL_ACP_VIBE_TOOL_DIR": str(tools)}
         return Owner(self, env, self.cwd)
 
     def make_pool(self, **options):

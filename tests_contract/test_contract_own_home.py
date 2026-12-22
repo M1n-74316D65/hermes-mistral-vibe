@@ -119,7 +119,7 @@ class OwnHomeContractTest(OwnHomeContractCase):
         home_a = self.vibe_home(self.tmp / "home-a", KEY_A)
         home_b = self.vibe_home(self.tmp / "home-b", KEY_B)
         tools = self.tools(self.tmp / "tools")
-        env = self.env(UV_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(home_a), VIBE_HOME=str(home_b))
+        env = self.env(MISTRAL_ACP_VIBE_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(home_a), VIBE_HOME=str(home_b))
         self.assertEqual(self.turn_key(env), {f"Bearer {KEY_A}"})
 
     def test_inherited_home_on_the_wire(self):
@@ -127,7 +127,7 @@ class OwnHomeContractTest(OwnHomeContractCase):
         self.vibe_home(self.tmp / "home-a", KEY_A)
         home_b = self.vibe_home(self.tmp / "home-b", KEY_B)
         tools = self.tools(self.tmp / "tools")
-        env = self.env(UV_TOOL_DIR=str(tools), VIBE_HOME=str(home_b))
+        env = self.env(MISTRAL_ACP_VIBE_TOOL_DIR=str(tools), VIBE_HOME=str(home_b))
         self.assertEqual(self.turn_key(env), {f"Bearer {KEY_B}"})
 
     def test_doctor_with_the_variable(self):
@@ -136,12 +136,14 @@ class OwnHomeContractTest(OwnHomeContractCase):
         home_b = self.vibe_home(self.tmp / "home-b", KEY_B)
         empty = self.vibe_home(self.tmp / "home-empty")
         tools = self.tools(self.tmp / "tools")
-        result = self.doctor(self.env(UV_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(home_a),
+        result = self.doctor(self.env(MISTRAL_ACP_VIBE_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(home_a),
                                       VIBE_HOME=str(empty)))
-        self.assert_report(result, f"{tools} (UV_TOOL_DIR)", f"{home_a} (MISTRAL_ACP_VIBE_HOME)", SIGNED_IN)
-        result = self.doctor(self.env(UV_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(empty),
+        self.assert_report(result, f"{tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{home_a} (MISTRAL_ACP_VIBE_HOME)",
+                           SIGNED_IN)
+        result = self.doctor(self.env(MISTRAL_ACP_VIBE_TOOL_DIR=str(tools), MISTRAL_ACP_VIBE_HOME=str(empty),
                                       VIBE_HOME=str(home_b)))
-        self.assert_report(result, f"{tools} (UV_TOOL_DIR)", f"{empty} (MISTRAL_ACP_VIBE_HOME)", SIGNED_OUT)
+        self.assert_report(result, f"{tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{empty} (MISTRAL_ACP_VIBE_HOME)",
+                           SIGNED_OUT)
 
     def test_plugin_default_home(self):
         """C3 (A1): no variable at all: the plugin's own folders, their sign-in, and that key on the wire."""
@@ -155,30 +157,32 @@ class OwnHomeContractTest(OwnHomeContractCase):
 
 
 class MigrationContractTest(OwnHomeContractCase):
-    """C4 (A1): the installs measured by the preparation (MR:migration S1 to S7, plus S8), on the real wheel."""
+    """C4 (A1, B2): the installs measured by the preparation (MR:migration S1 to S7, plus S8), on the real wheel; S6,
+    a uv tool Vibe, uses the two variables the README gives it, and without them it is refused."""
 
     def test_installs(self):
         data = self.data
-        adrien_tools, readme_tools = data / "vibe-3.2.7-tools", data / "tools"
+        versioned_tools, readme_tools = data / "vibe-3.2.7-tools", data / "tools"
         plugin_home, readme_home = data / "vibe-home", data / "tools" / "vibe-home"
         uv_tools, dot_vibe = self.home / ".local" / "share" / "uv" / "tools", self.home / ".vibe"
         cases = [
-            ("S1", adrien_tools, plugin_home,
-             {"MISTRAL_ACP_VIBE_TOOL_DIR": str(adrien_tools), "VIBE_HOME": str(plugin_home),
+            ("S1", versioned_tools, plugin_home,
+             {"MISTRAL_ACP_VIBE_TOOL_DIR": str(versioned_tools), "VIBE_HOME": str(plugin_home),
               "VIBE_CLI_OIDC_FLOW": "device"},
-             f"{adrien_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (VIBE_HOME)", SIGNED_IN),
-            ("S2", adrien_tools, plugin_home, {"MISTRAL_ACP_VIBE_TOOL_DIR": str(adrien_tools)},
-             f"{adrien_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (plugin default)", SIGNED_IN),
-            ("S3", adrien_tools, plugin_home,
-             {"MISTRAL_ACP_VIBE_TOOL_DIR": str(adrien_tools), "MISTRAL_ACP_VIBE_HOME": str(plugin_home)},
-             f"{adrien_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (MISTRAL_ACP_VIBE_HOME)", SIGNED_IN),
+             f"{versioned_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (VIBE_HOME)", SIGNED_IN),
+            ("S2", versioned_tools, plugin_home, {"MISTRAL_ACP_VIBE_TOOL_DIR": str(versioned_tools)},
+             f"{versioned_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (plugin default)", SIGNED_IN),
+            ("S3", versioned_tools, plugin_home,
+             {"MISTRAL_ACP_VIBE_TOOL_DIR": str(versioned_tools), "MISTRAL_ACP_VIBE_HOME": str(plugin_home)},
+             f"{versioned_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (MISTRAL_ACP_VIBE_HOME)", SIGNED_IN),
             ("S4", readme_tools, readme_home,
              {"MISTRAL_ACP_VIBE_TOOL_DIR": str(readme_tools), "VIBE_HOME": str(readme_home)},
              f"{readme_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{readme_home} (VIBE_HOME)", SIGNED_IN),
             ("S5", readme_tools, readme_home, {"VIBE_HOME": str(readme_home)},
              f"{readme_tools} (plugin default)", f"{readme_home} (VIBE_HOME)", SIGNED_IN),
-            ("S6", uv_tools, dot_vibe, {"UV_TOOL_DIR": str(uv_tools)},
-             f"{uv_tools} (UV_TOOL_DIR)", "~/.vibe (Vibe default)", SIGNED_IN),
+            ("S6", uv_tools, dot_vibe,
+             {"MISTRAL_ACP_VIBE_TOOL_DIR": str(uv_tools), "MISTRAL_ACP_VIBE_HOME": str(dot_vibe)},
+             f"{uv_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{dot_vibe} (MISTRAL_ACP_VIBE_HOME)", SIGNED_IN),
             ("S8", readme_tools, dot_vibe, {"MISTRAL_ACP_VIBE_TOOL_DIR": str(readme_tools)},
              f"{readme_tools} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{plugin_home} (plugin default)", SIGNED_OUT),
         ]
@@ -193,15 +197,23 @@ class MigrationContractTest(OwnHomeContractCase):
                 self.assertFalse(dot_vibe.exists() and name not in ("S6", "S8"))
             shutil.rmtree(self.home / ".local", ignore_errors=True)
             shutil.rmtree(dot_vibe, ignore_errors=True)
+        missing = readme_tools / "mistral-vibe" / "bin" / "python"
+        refused = (f"check uv-tool-dir: {readme_tools} (plugin default)\n"
+                   f"check vibe-home: {plugin_home} (plugin default)\n"
+                   f"FAIL vibe-python: not found at {missing}\n")
         with self.subTest(case="S7"):
-            uv_python = uv_tools / "mistral-vibe" / "bin" / "python"
             result = self.doctor(self.env())
             self.assertEqual(result.returncode, 1)
-            self.assertEqual(result.stdout, f"check uv-tool-dir: {uv_tools} (default)\n"
-                                            "check vibe-home: ~/.vibe (Vibe default)\n"
-                                            f"FAIL vibe-python: not found at {uv_python}\n")
+            self.assertEqual(result.stdout, refused)
             self.assertEqual(result.stderr, "")
             self.assertEqual(sorted(os.listdir(self.home)), [])
+        with self.subTest(case="S6 without the variables"):
+            self.tools(uv_tools)
+            self.vibe_home(dot_vibe, KEY)
+            result = self.doctor(self.env(UV_TOOL_DIR=str(uv_tools)))
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, refused)
+            self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

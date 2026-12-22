@@ -72,7 +72,7 @@ class ContractNative3Test(VibeContractCase):
             self.config_text.format(base=self.fake.base_url, marker=str(self.marker_path())), encoding="utf-8")
         (tools / "mistral-vibe").symlink_to(sys.prefix)
         env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "VIBE_HOME": str(vibe_home),
-               "VIBE_TEST_DISABLE_KEYRING": "1", "UV_TOOL_DIR": str(tools)}
+               "VIBE_TEST_DISABLE_KEYRING": "1", "MISTRAL_ACP_VIBE_TOOL_DIR": str(tools)}
         self.stderr_file = open(self.tmp / "vibe-stderr.log", "wb")
         self.addCleanup(self.stderr_file.close)
         self.proc = subprocess.Popen([str(ROOT / "vibe-acp-local"), "--hermes-native"], stdin=subprocess.PIPE,

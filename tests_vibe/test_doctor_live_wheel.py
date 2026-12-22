@@ -115,7 +115,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         env = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(self.home),
-            "UV_TOOL_DIR": str(self.tool),
+            "MISTRAL_ACP_VIBE_TOOL_DIR": str(self.tool),
             "VIBE_HOME": str(self.vibe_home),
             "VIBE_TEST_DISABLE_KEYRING": "1",
         }
@@ -142,7 +142,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         lines = result.stdout.splitlines()
         self.assertEqual(len(lines), 6)
-        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
+        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (MISTRAL_ACP_VIBE_TOOL_DIR)")
         self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
         self.assert_python_line(lines[2])
         self.assertEqual(lines[3:], [
@@ -158,7 +158,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
         self.assertEqual(len(lines), 6)
-        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
+        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (MISTRAL_ACP_VIBE_TOOL_DIR)")
         self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
         self.assert_python_line(lines[2])
         self.assertEqual(lines[3:], [
@@ -173,7 +173,7 @@ class DoctorLiveWheelTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
         self.assertEqual(len(lines), 6)
-        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (UV_TOOL_DIR)")
+        self.assertEqual(lines[0], f"check uv-tool-dir: {self.tool} (MISTRAL_ACP_VIBE_TOOL_DIR)")
         self.assertEqual(lines[1], f"check vibe-home: {self.vibe_home} (VIBE_HOME)")
         self.assert_python_line(lines[2])
         self.assertEqual(lines[3:], [

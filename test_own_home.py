@@ -132,11 +132,11 @@ class OwnHomeVariableTest(OwnHomeCase):
     def test_variable_becomes_vibe_home(self):
         """O1: an absolute value reaches the fake as VIBE_HOME, over an inherited one, in every mode."""
         uvt = self.tmp + "/uvt"
-        uv_python = self.fake_python(uvt)
+        default_python = self.fake_python(self.data + "/tools")
         own = self.tmp + "/own"
         own_python = self.fake_python(own)
         rounds = [
-            ({"UV_TOOL_DIR": uvt}, uv_python, f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\n"),
+            ({}, default_python, f"check uv-tool-dir: {self.data}/tools (plugin default)\n"),
             ({TOOL_VAR: own, "UV_TOOL_DIR": uvt}, own_python,
              f"check uv-tool-dir: {own} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"),
         ]
@@ -159,14 +159,15 @@ class OwnHomeVariableTest(OwnHomeCase):
         self.assertFalse(os.path.exists("/abs/one"))
 
     def test_without_variable_inherited_vibe_home_passes(self):
-        """O2 (control): unset or empty, an inherited VIBE_HOME reaches the fake unchanged; with neither, none."""
+        """O2 (control): unset or empty, an inherited VIBE_HOME reaches the fake unchanged; an empty one or none gives
+        the plugin's default folder (B2: every Vibe now comes from MISTRAL_ACP_VIBE_TOOL_DIR or the default)."""
         uvt = self.tmp + "/uvt"
         python = self.fake_python(uvt)
         cases = 0
         for own in ({}, {HOME_VAR: ""}):
-            for inherited, expected in (({"VIBE_HOME": "/abs/two"}, "/abs/two"), ({"VIBE_HOME": ""}, ""),
-                                        ({}, None)):
-                env = self.env(UV_TOOL_DIR=uvt, **own, **inherited)
+            for inherited, expected in (({"VIBE_HOME": "/abs/two"}, "/abs/two"),
+                                        ({"VIBE_HOME": ""}, self.data + "/vibe-home"), ({}, self.data + "/vibe-home")):
+                env = self.env(**{TOOL_VAR: uvt}, **own, **inherited)
                 for args in (["--doctor"], ["--sign-in"], [], ["--hermes-native"]):
                     with self.subTest(own=own, inherited=inherited, args=args):
                         cases += 1
@@ -198,7 +199,7 @@ class OwnHomeVariableTest(OwnHomeCase):
                 for args in ([], ["--hermes-native"], ["--setup"], ["--sign-inx"]):
                     with self.subTest(value=value, tools=sorted(tools), args=args):
                         cases += 1
-                        self.assert_run(self.run_launcher(args, env), 1, "", HOME_MESSAGE)
+                        self.assert_run(self.run_launcher(args, env), 78, "", HOME_MESSAGE)
                         self.assertEqual(self.ran(), [])
         self.assertEqual(cases, 98)
         self.assertFalse(self.uv_called())
@@ -211,7 +212,7 @@ class OwnHomeVariableTest(OwnHomeCase):
                 self.assert_run(self.run_launcher(args, env), 1, TOOL_FAIL, "")
         for args in TURN_MODES:
             with self.subTest(args=args):
-                self.assert_run(self.run_launcher(args, env), 1, "", TOOL_MESSAGE)
+                self.assert_run(self.run_launcher(args, env), 78, "", TOOL_MESSAGE)
         self.assertEqual(self.ran(), [])
 
     def test_value_is_not_evaluated(self):
@@ -226,8 +227,9 @@ class OwnHomeVariableTest(OwnHomeCase):
         self.assertEqual(len(names), 18)
         for name in names:
             value = self.tmp + "/homes/" + name
-            env = self.env(UV_TOOL_DIR=uvt, **{HOME_VAR: value})
-            report = f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\ncheck vibe-home: {value} (MISTRAL_ACP_VIBE_HOME)\n"
+            env = self.env(**{TOOL_VAR: uvt, HOME_VAR: value})
+            report = (f"check uv-tool-dir: {uvt} (MISTRAL_ACP_VIBE_TOOL_DIR)\n"
+                      f"check vibe-home: {value} (MISTRAL_ACP_VIBE_HOME)\n")
             for args, stdout in ((["--doctor"], report + self.doctor_lines(python)),
                                  (["--hermes-native"], self.turn_lines(python, ["--hermes-native"]))):
                 with self.subTest(name=name, args=args):
@@ -249,20 +251,21 @@ class OwnHomeVariableTest(OwnHomeCase):
             ({HOME_VAR: "/abs/one", "VIBE_HOME": "/abs/two"}, "/abs/one (MISTRAL_ACP_VIBE_HOME)"),
             ({"VIBE_HOME": "/abs/two"}, "/abs/two (VIBE_HOME)"),
             ({HOME_VAR: "", "VIBE_HOME": "rel two"}, "rel two (VIBE_HOME)"),
-            ({}, "~/.vibe (Vibe default)"),
-            ({HOME_VAR: "", "VIBE_HOME": ""}, "~/.vibe (Vibe default)"),
+            ({}, f"{self.data}/vibe-home (plugin default)"),
+            ({HOME_VAR: "", "VIBE_HOME": ""}, f"{self.data}/vibe-home (plugin default)"),
         ]
         for extra, shown in cases:
             for args in REPORT_MODES:
                 with self.subTest(extra=extra, args=args, vibe="present"):
-                    result = self.run_launcher(args, self.env(UV_TOOL_DIR=uvt, **extra))
+                    result = self.run_launcher(args, self.env(**{TOOL_VAR: uvt}, **extra))
                     tail = self.doctor_lines(python) if args == ["--doctor"] else self.sign_in_lines(python)
                     self.assert_run(result, 0,
-                                    f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\ncheck vibe-home: {shown}\n" + tail, "")
+                                    f"check uv-tool-dir: {uvt} (MISTRAL_ACP_VIBE_TOOL_DIR)\ncheck vibe-home: {shown}\n"
+                                    + tail, "")
                 with self.subTest(extra=extra, args=args, vibe="missing"):
-                    result = self.run_launcher(args, self.env(UV_TOOL_DIR=empty, **extra))
+                    result = self.run_launcher(args, self.env(**{TOOL_VAR: empty}, **extra))
                     self.assert_run(result, 1,
-                                    f"check uv-tool-dir: {empty} (UV_TOOL_DIR)\ncheck vibe-home: {shown}\n"
+                                    f"check uv-tool-dir: {empty} (MISTRAL_ACP_VIBE_TOOL_DIR)\ncheck vibe-home: {shown}\n"
                                     f"FAIL vibe-python: not found at {empty}/mistral-vibe/bin/python\n", "")
                     self.assertEqual(self.ran(), [])
 
@@ -279,7 +282,8 @@ class OwnHomeVariableTest(OwnHomeCase):
 
 
 class TurnRefusalTest(OwnHomeCase):
-    """O7 (J3): the turn-mode refusal names the path and its source, for every source of the tool folder."""
+    """O7 (J3, B2): the turn-mode refusal names the path and its source, for every source of the tool folder; a uv
+    tool folder is never one."""
 
     def test_refusal_names_the_source(self):
         empty = self.tmp + "/empty"
@@ -287,16 +291,18 @@ class TurnRefusalTest(OwnHomeCase):
         xdg = self.tmp + "/xdg"
         cases = [
             (self.env(**{TOOL_VAR: empty}), f"{empty}/mistral-vibe/bin/python (MISTRAL_ACP_VIBE_TOOL_DIR)"),
-            (self.env(UV_TOOL_DIR=empty), f"{empty}/mistral-vibe/bin/python (UV_TOOL_DIR)"),
-            (self.env(), f"{self.uv_dir}/mistral-vibe/bin/python (uv tool dir)"),
-            (self.env(PATH="/usr/bin:/bin", XDG_DATA_HOME=xdg), f"{xdg}/uv/tools/mistral-vibe/bin/python (default)"),
-            (self.env(PATH="/usr/bin:/bin"), f"{self.home}/.local/share/uv/tools/mistral-vibe/bin/python (default)"),
+            (self.env(UV_TOOL_DIR=empty), f"{self.data}/tools/mistral-vibe/bin/python (plugin default)"),
+            (self.env(), f"{self.data}/tools/mistral-vibe/bin/python (plugin default)"),
+            (self.env(PATH="/usr/bin:/bin", XDG_DATA_HOME=xdg),
+             f"{xdg}/hermes-mistral-acp/tools/mistral-vibe/bin/python (plugin default)"),
+            (self.env(PATH="/usr/bin:/bin"), f"{self.data}/tools/mistral-vibe/bin/python (plugin default)"),
         ]
         self.assertEqual(len(cases), 5)
         for env, where in cases:
             for args in (*TURN_MODES, ["--setup"], ["--sign-inx"]):
                 with self.subTest(where=where, args=args):
-                    self.assert_run(self.run_launcher(args, env), 1, "", f"Vibe not found at {where}\n")
+                    self.assert_run(self.run_launcher(args, env), 78, "", f"Vibe not found at {where}\n")
+                    self.assertFalse(self.uv_called())
         self.assertEqual(self.ran(), [])
 
     def test_no_old_version_advice(self):
@@ -364,26 +370,28 @@ class PluginDefaultTest(OwnHomeCase):
                 self.assertEqual(self.received(python)["VIBE_HOME"], vibe_home)
 
     def test_uv_tool_vibe_keeps_its_own_home(self):
-        """A3: a Vibe found among uv tools gets no VIBE_HOME from the launcher (Vibe keeps ~/.vibe)."""
+        """A3 (B2): a Vibe among uv tools is never taken: the launcher refuses, naming the plugin's default folder."""
         uvt = self.tmp + "/uvt"
         xdg = self.tmp + "/xdg"
         cases = [
-            (self.env(UV_TOOL_DIR=uvt), uvt, "UV_TOOL_DIR"),
-            (self.env(), self.uv_dir, "uv tool dir"),
-            (self.env(PATH="/usr/bin:/bin"), self.home + "/.local/share/uv/tools", "default"),
-            (self.env(PATH="/usr/bin:/bin", XDG_DATA_HOME=xdg), xdg + "/uv/tools", "default"),
+            (self.env(UV_TOOL_DIR=uvt), uvt, self.data),
+            (self.env(), self.uv_dir, self.data),
+            (self.env(PATH="/usr/bin:/bin"), self.home + "/.local/share/uv/tools", self.data),
+            (self.env(PATH="/usr/bin:/bin", XDG_DATA_HOME=xdg), xdg + "/uv/tools", xdg + "/hermes-mistral-acp"),
         ]
-        for env, folder, source in cases:
+        for env, folder, data in cases:
             python = self.fake_python(folder)
-            with self.subTest(source=source, args=["--doctor"]):
-                self.assert_run(self.run_launcher(["--doctor"], env), 0,
-                                f"check uv-tool-dir: {folder} ({source})\ncheck vibe-home: ~/.vibe (Vibe default)\n"
-                                + self.doctor_lines(python), "")
-                self.assertEqual(self.received(python)["VIBE_HOME"], None)
-            with self.subTest(source=source, args=["--hermes-native"]):
-                self.assert_run(self.run_launcher(["--hermes-native"], env), 0,
-                                self.turn_lines(python, ["--hermes-native"]), "")
-                self.assertEqual(self.received(python)["VIBE_HOME"], None)
+            with self.subTest(folder=folder, args=["--doctor"]):
+                self.assert_run(self.run_launcher(["--doctor"], env), 1,
+                                f"check uv-tool-dir: {data}/tools (plugin default)\n"
+                                f"check vibe-home: {data}/vibe-home (plugin default)\n"
+                                f"FAIL vibe-python: not found at {data}/tools/mistral-vibe/bin/python\n", "")
+                self.assertEqual(self.ran(), [])
+            with self.subTest(folder=folder, args=["--hermes-native"]):
+                self.assert_run(self.run_launcher(["--hermes-native"], env), 78, "",
+                                f"Vibe not found at {data}/tools/mistral-vibe/bin/python (plugin default)\n")
+                self.assertEqual(self.ran(), [])
+                self.assertFalse(self.uv_called())
             os.remove(python)
 
     def test_xdg_data_home(self):
@@ -422,7 +430,7 @@ class PluginDefaultTest(OwnHomeCase):
             self.fake_python(self.cwd + "/" + relative + "/.local/share/hermes-mistral-acp/tools")
             self.fake_python(self.cwd + "/" + relative + "/hermes-mistral-acp/tools")
         uvt = self.tmp + "/uvt"
-        uv_python = self.fake_python(uvt)
+        self.fake_python(uvt)
         own = self.tmp + "/own"
         own_python = self.fake_python(own)
         cases = 0
@@ -433,10 +441,11 @@ class PluginDefaultTest(OwnHomeCase):
                 with self.subTest(home=home, xdg=xdg, tools="UV_TOOL_DIR"):
                     cases += 1
                     env = {**base, "UV_TOOL_DIR": uvt}
-                    self.assert_run(self.run_launcher(["--doctor"], env), 0,
-                                    f"check uv-tool-dir: {uvt} (UV_TOOL_DIR)\ncheck vibe-home: ~/.vibe (Vibe default)\n"
-                                    + self.doctor_lines(uv_python), "")
-                    self.assertEqual(self.received(uv_python)["VIBE_HOME"], None)
+                    self.assert_run(self.run_launcher(["--doctor"], env), 1,
+                                    "FAIL vibe-tool-dir: MISTRAL_ACP_VIBE_TOOL_DIR is not set and neither XDG_DATA_HOME "
+                                    "nor HOME is an absolute path\n", "")
+                    self.assertEqual(self.ran(), [])
+                    self.assertFalse(self.uv_called())
                 with self.subTest(home=home, xdg=xdg, tools=TOOL_VAR):
                     cases += 1
                     env = {**base, TOOL_VAR: own}
@@ -449,15 +458,16 @@ class PluginDefaultTest(OwnHomeCase):
         self.assertEqual(cases, 24)
 
     def test_plugin_python_not_executable(self):
-        """A5 (control): a plugin folder whose python is not executable falls through to the uv lookup."""
+        """A5 (B2): a plugin folder whose python is not executable is refused; nothing falls through to uv."""
         self.fake_python(self.data + "/tools", mode=0o644)
         uvt = self.tmp + "/uvt"
-        python = self.fake_python(uvt)
+        self.fake_python(uvt)
         for args in TURN_MODES:
             with self.subTest(args=args):
-                self.assert_run(self.run_launcher(args, self.env(UV_TOOL_DIR=uvt)), 0, self.turn_lines(python, args),
-                                "")
-                self.assertEqual(self.received(python)["VIBE_HOME"], None)
+                self.assert_run(self.run_launcher(args, self.env(UV_TOOL_DIR=uvt)), 78, "",
+                                f"Vibe not found at {self.data}/tools/mistral-vibe/bin/python (plugin default)\n")
+                self.assertEqual(self.ran(), [])
+                self.assertFalse(self.uv_called())
 
     def test_sign_in_flow(self):
         """A6: --sign-in gives Vibe VIBE_CLI_OIDC_FLOW=device unless set; --doctor and turns never set it."""
@@ -488,50 +498,51 @@ class PluginDefaultTest(OwnHomeCase):
         self.assertEqual(len(cases), 14)
         for extra, args, expected in cases:
             with self.subTest(extra=extra, args=args):
-                result = self.run_launcher(args, self.env(UV_TOOL_DIR=uvt, **extra))
+                result = self.run_launcher(args, self.env(**{TOOL_VAR: uvt}, **extra))
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 self.assertEqual(self.received(python)["VIBE_CLI_OIDC_FLOW"], expected)
 
     def test_user_flow_passes(self):
-        """A6 (control): a flow the user set reaches Vibe unchanged, with a uv tool Vibe too."""
+        """A6 (control): a flow the user set reaches Vibe unchanged, with a Vibe that MISTRAL_ACP_VIBE_TOOL_DIR names too."""
         uvt = self.tmp + "/uvt"
         python = self.fake_python(uvt)
         for value in ("browser", "auto", "device"):
             for args in (["--sign-in"], ["--doctor"], ["--hermes-native"]):
                 with self.subTest(value=value, args=args):
-                    result = self.run_launcher(args, self.env(UV_TOOL_DIR=uvt, VIBE_CLI_OIDC_FLOW=value))
+                    result = self.run_launcher(args, self.env(VIBE_CLI_OIDC_FLOW=value, **{TOOL_VAR: uvt}))
                     self.assertEqual((result.returncode, result.stderr), (0, ""))
                     self.assertEqual(self.received(python)["VIBE_CLI_OIDC_FLOW"], value)
 
 
 class MigrationTest(OwnHomeCase):
     """A7: the installs measured by the preparation (MR:migration S1 to S7, plus S8), with fake Pythons: the two
-    `check` lines of --doctor and the VIBE_HOME Vibe gets in a turn. The real wheel's sign-in answer for the same
-    installs is in tests_contract/test_contract_own_home.py."""
+    `check` lines of --doctor and the VIBE_HOME Vibe gets in a turn. S6, a uv tool Vibe, uses the two variables the
+    README gives it (B2). The real wheel's sign-in answer for the same installs is in
+    tests_contract/test_contract_own_home.py."""
 
     def layout(self):
-        return {"adrien_tools": self.data + "/vibe-3.2.7-tools", "readme_tools": self.data + "/tools",
+        return {"versioned_tools": self.data + "/vibe-3.2.7-tools", "readme_tools": self.data + "/tools",
                 "plugin_home": self.data + "/vibe-home", "readme_home": self.data + "/tools/vibe-home",
-                "uv_tools": self.home + "/.local/share/uv/tools"}
+                "uv_tools": self.home + "/.local/share/uv/tools", "dot_vibe": self.home + "/.vibe"}
 
     def cases(self):
         p = self.layout()
         return [
-            ("S1", "adrien_tools", {TOOL_VAR: p["adrien_tools"], "VIBE_HOME": p["plugin_home"],
+            ("S1", "versioned_tools", {TOOL_VAR: p["versioned_tools"], "VIBE_HOME": p["plugin_home"],
                                     "VIBE_CLI_OIDC_FLOW": "device"},
-             f"{p['adrien_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (VIBE_HOME)", p["plugin_home"]),
-            ("S2", "adrien_tools", {TOOL_VAR: p["adrien_tools"]},
-             f"{p['adrien_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (plugin default)",
+             f"{p['versioned_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (VIBE_HOME)", p["plugin_home"]),
+            ("S2", "versioned_tools", {TOOL_VAR: p["versioned_tools"]},
+             f"{p['versioned_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (plugin default)",
              p["plugin_home"]),
-            ("S3", "adrien_tools", {TOOL_VAR: p["adrien_tools"], HOME_VAR: p["plugin_home"]},
-             f"{p['adrien_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (MISTRAL_ACP_VIBE_HOME)",
+            ("S3", "versioned_tools", {TOOL_VAR: p["versioned_tools"], HOME_VAR: p["plugin_home"]},
+             f"{p['versioned_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (MISTRAL_ACP_VIBE_HOME)",
              p["plugin_home"]),
             ("S4", "readme_tools", {TOOL_VAR: p["readme_tools"], "VIBE_HOME": p["readme_home"]},
              f"{p['readme_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['readme_home']} (VIBE_HOME)", p["readme_home"]),
             ("S5", "readme_tools", {"VIBE_HOME": p["readme_home"]},
              f"{p['readme_tools']} (plugin default)", f"{p['readme_home']} (VIBE_HOME)", p["readme_home"]),
-            ("S6", "uv_tools", {"UV_TOOL_DIR": p["uv_tools"]},
-             f"{p['uv_tools']} (UV_TOOL_DIR)", "~/.vibe (Vibe default)", None),
+            ("S6", "uv_tools", {TOOL_VAR: p["uv_tools"], HOME_VAR: p["dot_vibe"]},
+             f"{p['uv_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['dot_vibe']} (MISTRAL_ACP_VIBE_HOME)", p["dot_vibe"]),
             ("S8", "readme_tools", {TOOL_VAR: p["readme_tools"]},
              f"{p['readme_tools']} (MISTRAL_ACP_VIBE_TOOL_DIR)", f"{p['plugin_home']} (plugin default)",
              p["plugin_home"]),
@@ -554,18 +565,19 @@ class MigrationTest(OwnHomeCase):
             shutil.rmtree(self.home + "/.local")
 
     def test_nothing_installed(self):
-        """S7: no Vibe anywhere, no variable: both report modes and a turn refuse, naming the default folder."""
+        """S7: no Vibe anywhere, no variable: both report modes and a turn refuse, naming the plugin's default folder."""
         env = self.env(PATH="/usr/bin:/bin")
-        tools = self.home + "/.local/share/uv/tools"
+        tools = self.data + "/tools"
         for args in REPORT_MODES:
             with self.subTest(args=args):
                 self.assert_run(self.run_launcher(args, env), 1,
-                                f"check uv-tool-dir: {tools} (default)\ncheck vibe-home: ~/.vibe (Vibe default)\n"
+                                f"check uv-tool-dir: {tools} (plugin default)\n"
+                                f"check vibe-home: {self.data}/vibe-home (plugin default)\n"
                                 f"FAIL vibe-python: not found at {tools}/mistral-vibe/bin/python\n", "")
         for args in TURN_MODES:
             with self.subTest(args=args):
-                self.assert_run(self.run_launcher(args, env), 1, "",
-                                f"Vibe not found at {tools}/mistral-vibe/bin/python (default)\n")
+                self.assert_run(self.run_launcher(args, env), 78, "",
+                                f"Vibe not found at {tools}/mistral-vibe/bin/python (plugin default)\n")
         self.assertEqual(sorted(os.listdir(self.home)), [])
 
 
@@ -573,7 +585,7 @@ INSTALL_PARAGRAPH = (
     "The block installs the plugin first: `ci/requirements-vibe.txt` is a file of the installed plugin's folder "
     "(`~/.hermes/plugins/mistral-acp/` for the default Hermes home). It then installs Vibe 3.2.7 in a virtual "
     "environment of its own, which leaves any `mistral-vibe` uv tool alone, in the folder where the launcher looks "
-    "for Vibe before any uv tool, so that no variable is needed. When `XDG_DATA_HOME` is set to an absolute path, "
+    "for Vibe, so that no variable is needed. When `XDG_DATA_HOME` is set to an absolute path, "
     "the launcher looks in `$XDG_DATA_HOME/hermes-mistral-acp/tools` instead: set `VIBE_TOOLS` to that folder in "
     "the block. To keep Vibe in another folder, set `MISTRAL_ACP_VIBE_TOOL_DIR` to it (the absolute path, the "
     "folder that contains `mistral-vibe/bin/python`) in the environment Hermes runs in and in the shell you sign in "
@@ -587,9 +599,11 @@ INSTALL_PARAGRAPH = (
     "stop other Vibe processes started from Hermes from receiving that folder, rename `VIBE_HOME` to "
     "`MISTRAL_ACP_VIBE_HOME`, or remove it when it names the default folder above, and restart Hermes. An install "
     "that set `MISTRAL_ACP_VIBE_TOOL_DIR` without `VIBE_HOME` kept its sign-in in `~/.vibe`; it now uses the "
-    "default folder above: sign in again, or set `MISTRAL_ACP_VIBE_HOME` to the absolute path of that `~/.vibe`. A "
-    "Vibe the launcher finds among uv tools (below) keeps its own sign-in in `~/.vibe`, which any other Vibe of the "
-    "account also uses."
+    "default folder above: sign in again, or set `MISTRAL_ACP_VIBE_HOME` to the absolute path of that `~/.vibe`. "
+    "The launcher looks for Vibe in `MISTRAL_ACP_VIBE_TOOL_DIR` when it is set, else in "
+    "`~/.local/share/hermes-mistral-acp/tools` (or its `XDG_DATA_HOME` form above), and nowhere else, uv tools "
+    "included: when Vibe is not there, or cannot start, the turn stops at once and Hermes shows a message that names "
+    "`vibe-acp-local --doctor` (see `## Errors`)."
 )
 SIGN_IN_FLOW = (
     "`--sign-in` uses Vibe's device-code sign-in (`VIBE_CLI_OIDC_FLOW=device`) unless `VIBE_CLI_OIDC_FLOW` is set "
