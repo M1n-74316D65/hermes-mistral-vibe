@@ -107,11 +107,13 @@ PARAGRAPH_25 = ("To build that list, the plugin starts the same launcher as for 
                 "l's catalog in `VIBE_HOME` and refreshes it in the background, so a model Mistral adds or removes ca"
                 "n take a second refresh to show, and Hermes' cache does not notice a sign-in to another account befo"
                 "re the hour ends or a refresh.")
-PARAGRAPH_27 = ("Hermes uses a context window for the seven models of that account: 262,144 tokens for `mistral-mediu"
-                "m-latest` and 400,000 for the six others. Each is the model's `max_context_length` in Mistral's cata"
-                "log, capped at the 400,000-token compaction threshold Vibe 3.2.8 reported for its own conversations "
-                "on that account. Vibe enforces neither number on this transport; Mistral's servers enforce the real "
-                "limit. For any other model Hermes uses its default window and logs a warning.")
+PARAGRAPH_27 = ("The plugin queries live context windows via `_hermes/v1/models` during model discovery and falls ba"
+                "ck to the seven known models of that account when Vibe does not report metadata: 262,144 tokens for"
+                " `mistral-medium-latest` and 400,000 for the six others. Each fallback is the smaller of the model'"
+                "s `max_context_length` in Mistral's catalog and the 400,000-token compaction threshold Vibe 3.2.8 r"
+                "eported for its own conversations on that account. Vibe enforces neither number on this transport; "
+                "Mistral's servers enforce the real limit. For any other undeclared model Hermes keeps its default w"
+                "indow and logs a warning.")
 
 
 def session_with(options, **option_fields):

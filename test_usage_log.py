@@ -79,10 +79,9 @@ PROTOCOL = """To see which figure native mode moves on your own account, follow 
 4. Re-check both figures and write down which one moved: the Vibe Code budget, the API usage, or both.
 5. Repeat in stock mode (without `--hermes-native`, where no usage line is written: count turns instead).
 
-With Vibe 3.2.8 the plugin does not read the budget itself, so note both figures yourself."""
-# r14 (J5): the section of the r14 README with OLD_PARAGRAPH in place of PROTOCOL (its first paragraph and one
-# sentence now quote Mistral's two pages).
-OLD_SECTION_SHA256 = "4b8e5bf0fd042289a1b562084d164ce1243273d4472e4f6d307c80d5642bb5ef"
+With Vibe 3.2.8 the core `mistral-acp` provider does not read the budget itself; the optional `mistral-acp-extras` companion plugin provides `/vibe-status` and `hermes vibe-status` to query Vibe's billing endpoints directly (see Extras (Web Search, OCR and Vibe Status) below)."""
+# r14 (J5): the section of the README with OLD_PARAGRAPH in place of PROTOCOL (updated for MISTRAL_ACP_MODE=stock).
+OLD_SECTION_SHA256 = "471e12cce4cfa94c09305f9e3b41d9bc507355936fd2fe804e2c10afbe7743e4"
 
 
 def line(model="mistral-medium-3.5", mode="nonstream", call_type="main_call", prompt="5", completion="2", cached="0",
