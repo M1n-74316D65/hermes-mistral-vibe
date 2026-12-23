@@ -313,6 +313,21 @@ sys.stdout.flush()
         result = worker.request("initialize", {"protocolVersion": 1}, deadline=monotonic() + 10.0)
         self.assertEqual(result, {"replyId": 99, "replyCode": -32601})
 
+        # Verify server->client id:true is ignored while waiting for id:1.
+        bool_id_launcher = self._make_py_launcher(
+            "bool_id_rpc",
+            """
+import json, sys
+req = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": True, "result": {"wrong": True}}) + "\\n")
+sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"right": True}}) + "\\n")
+sys.stdout.flush()
+""",
+        )
+        bool_worker = extras.ExtrasWorker(bool_id_launcher, cwd=str(self.tmp))
+        self.addCleanup(bool_worker.close)
+        self.assertEqual(bool_worker.request("initialize", {}, deadline=monotonic() + 10.0), {"right": True})
+
     def test_worker_closes_proc_if_set_blocking_raises(self):
         extras = _load_acp_extras()
         proc = FakeProc(has_pipes=True)
@@ -409,9 +424,12 @@ sys.stdout.flush()
         secret_url = "https://user:pass@secret.example/private.pdf?tok=XYZ"
         secret_bytes = b"SECRET-DOC-BYTES-123"
         seen = {}
+        custom_resp = {}
 
         def rpc_handler(method, params, deadline):
             seen[method] = dict(params)
+            if method in custom_resp:
+                return custom_resp[method]
             if method == extras.WEB_SEARCH_RPC:
                 return {
                     "query": params["query"],
@@ -491,6 +509,25 @@ sys.stdout.flush()
             self.assertEqual(ws["answer"], "Mistral answer")
             self.assertEqual(ws["sources"], [{"title": "Doc", "url": "https://mistral.ai/docs"}])
 
+            # Invalid source URLs (non-http(s) or control/Cf chars) are rejected without echo.
+            for bad_src_url in (
+                "javascript:alert(1)",
+                "file:///etc/passwd",
+                "https://example.com/\x00bad",
+                "https://example.com/\u200bbad",
+                "https://example.com/\nbad",
+            ):
+                custom_resp[extras.WEB_SEARCH_RPC] = {
+                    "query": "q",
+                    "answer": "a",
+                    "sources": [{"title": "Bad", "url": bad_src_url}],
+                    "model": "mistral-medium-latest",
+                }
+                with self.assertRaises(RuntimeError) as ctx:
+                    extras.call_web_search("q")
+                self.assertNotIn(bad_src_url, str(ctx.exception))
+            custom_resp.pop(extras.WEB_SEARCH_RPC, None)
+
             # Invalid web search args never echo query.
             for bad_args in (
                 ("", {}),
@@ -514,6 +551,18 @@ sys.stdout.flush()
             self.assertEqual(seen[extras.OCR_RPC]["documentBase64"], base64.b64encode(secret_bytes).decode("ascii"))
             self.assertEqual(seen[extras.OCR_RPC]["fileName"], "pic.jpg")
             self.assertEqual(ocr_img["pageCount"], 1)
+
+            # Negative pagesProcessed becomes None.
+            custom_resp[extras.OCR_RPC] = {
+                "model": "mistral-ocr-latest",
+                "pageCount": 1,
+                "pages": [{"index": 0, "markdown": "ok", "header": None, "footer": None}],
+                "markdown": "ok",
+                "pagesProcessed": -3,
+            }
+            ocr_neg = extras.call_ocr(document_url="https://example.com/report.pdf")
+            self.assertIsNone(ocr_neg["pagesProcessed"])
+            custom_resp.pop(extras.OCR_RPC, None)
 
             # OCR https URL happy path.
             extras.call_ocr(
@@ -568,9 +617,16 @@ sys.stdout.flush()
                 with self.assertRaises(ValueError):
                     extras.call_status(**bad_kw)
 
-            # Models.
+            # Models + strict boolean supportsImages.
             models = extras.call_models()
             self.assertEqual(models, [{"id": "mistral-medium-latest", "contextLength": 131072, "supportsImages": True}])
+            custom_resp[extras.MODELS_RPC] = {
+                "models": [
+                    {"id": "m-str", "contextLength": 4096, "supportsImages": "false"},
+                ]
+            }
+            self.assertFalse(extras.call_models()[0]["supportsImages"])
+            custom_resp.pop(extras.MODELS_RPC, None)
 
         # Worker error mapping: 401/402/429 -> ExtrasBackendError, None -> ExtrasConnectionError, timeout -> TimeoutError.
         worker = extras.ExtrasWorker.__new__(extras.ExtrasWorker)
@@ -594,28 +650,47 @@ sys.stdout.flush()
         self.assertIsInstance(gen_err, RuntimeError)
         self.assertNotIn(secret_query, str(gen_err))
 
-        # run_doctor truncation (strictly <= 16 KiB), invalid UTF-8 replacement, and timeout kill (124).
+        # run_doctor bounded read (must NOT call communicate), truncation strictly <= 16 KiB UTF-8,
+        # invalid UTF-8 replacement, and timeout kill (124).
         loud_launcher = self._make_py_launcher(
             "loud_doctor",
-            "import sys\nsys.stdout.buffer.write(b'A' * 20000 + b'\\xff')\nsys.stdout.buffer.flush()\n",
+            "import sys\nsys.stdout.buffer.write(b'A' * 200000 + b'\\xff')\nsys.stdout.buffer.flush()\n",
         )
         utf8_boundary_launcher = self._make_py_launcher(
             "utf8_doctor",
             "import sys\nsys.stdout.buffer.write(b'B' * 16383 + b'\\xff\\xfe')\nsys.stdout.buffer.flush()\n",
+        )
+        utf8_mid_launcher = self._make_py_launcher(
+            "utf8_mid_doctor",
+            "import sys\nsys.stdout.buffer.write(b'B' * 100 + b'\\xff' + b'B' * 20000)\nsys.stdout.buffer.flush()\n",
+        )
+        utf8_flood_launcher = self._make_py_launcher(
+            "utf8_flood_doctor",
+            "import sys\nsys.stdout.buffer.write(b'\\xff' * 20000)\nsys.stdout.buffer.flush()\n",
         )
         hang_launcher = self._make_py_launcher(
             "hang_doctor",
             "import time\ntime.sleep(30)\n",
         )
         with patch.object(extras, "pool_home", return_value=str(self.tmp)):
-            with patch.object(extras, "resolve_launcher", return_value=loud_launcher):
+            with patch.object(extras, "resolve_launcher", return_value=loud_launcher), \
+                    patch.object(extras.subprocess.Popen, "communicate", side_effect=AssertionError("unbounded communicate")):
                 code, out = extras.run_doctor(timeout=5)
                 self.assertEqual(code, 0)
                 self.assertEqual(len(out.encode("utf-8")), extras.MAX_DOCTOR_OUTPUT_BYTES)
             with patch.object(extras, "resolve_launcher", return_value=utf8_boundary_launcher):
                 code, out = extras.run_doctor(timeout=5)
                 self.assertEqual(code, 0)
+                self.assertLessEqual(len(out.encode("utf-8")), extras.MAX_DOCTOR_OUTPUT_BYTES)
+            with patch.object(extras, "resolve_launcher", return_value=utf8_mid_launcher):
+                code, out = extras.run_doctor(timeout=5)
+                self.assertEqual(code, 0)
                 self.assertIn("\ufffd", out)
+                self.assertLessEqual(len(out.encode("utf-8")), extras.MAX_DOCTOR_OUTPUT_BYTES)
+            with patch.object(extras, "resolve_launcher", return_value=utf8_flood_launcher):
+                code, out = extras.run_doctor(timeout=5)
+                self.assertEqual(code, 0)
+                self.assertLessEqual(len(out.encode("utf-8")), extras.MAX_DOCTOR_OUTPUT_BYTES)
             with patch.object(extras, "resolve_launcher", return_value=hang_launcher):
                 code, out = extras.run_doctor(timeout=0.3)
                 self.assertEqual(code, 124)

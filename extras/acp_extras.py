@@ -405,7 +405,7 @@ class ExtrasWorker:
                         deadline,
                     )
                 continue
-            if msg.get("id") == request_id:
+            if type(msg.get("id")) is int and msg.get("id") == request_id:
                 if "error" in msg:
                     raise self._error(method, msg["error"])
                 return msg.get("result")
@@ -530,6 +530,20 @@ POOL = ExtrasPool()
 atexit.register(POOL.close)
 
 
+def _is_valid_source_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in url):
+        return False
+    if _WS_OR_CTRL_RE.search(url):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
 def call_web_search(query, *, limit=5, model=None, timeout=DEFAULT_TIMEOUT):
     """Run web search via local Vibe ACP and return {'query', 'answer', 'sources', 'model'}."""
     home, launcher = _require_local_launcher()
@@ -569,7 +583,7 @@ def call_web_search(query, *, limit=5, model=None, timeout=DEFAULT_TIMEOUT):
         if not isinstance(entry, dict):
             raise RuntimeError("Mistral Vibe returned an invalid web search response")
         url = entry.get("url")
-        if not isinstance(url, str) or not url:
+        if not _is_valid_source_url(url):
             raise RuntimeError("Mistral Vibe returned an invalid web search response")
         title = entry.get("title")
         sources.append({"title": title if isinstance(title, str) else "", "url": url})
@@ -701,7 +715,9 @@ def call_ocr(
         "pages": parsed_pages,
         "markdown": markdown,
         "pagesProcessed": (
-            pages_processed if isinstance(pages_processed, int) and not isinstance(pages_processed, bool) else None
+            pages_processed
+            if isinstance(pages_processed, int) and not isinstance(pages_processed, bool) and pages_processed >= 0
+            else None
         ),
     }
 
@@ -809,9 +825,19 @@ def call_models(*, timeout=DEFAULT_MODELS_TIMEOUT):
         models.append({
             "id": model_id,
             "contextLength": ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None,
-            "supportsImages": bool(entry.get("supportsImages", False)),
+            "supportsImages": entry.get("supportsImages") is True,
         })
     return models
+
+
+def _decode_bounded_utf8(raw_bytes, max_bytes):
+    data = raw_bytes[:max_bytes]
+    text = data.decode("utf-8", errors="replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    # Slice valid UTF-8 and ignore any split trailing codepoint to stay O(N) and <= max_bytes.
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
 def run_doctor(*, timeout=DEFAULT_DOCTOR_TIMEOUT):
@@ -836,9 +862,8 @@ def run_doctor(*, timeout=DEFAULT_DOCTOR_TIMEOUT):
         )
     except OSError:
         return 1, "Failed to launch Mistral Vibe doctor."
-    try:
-        raw_out, _ = proc.communicate(timeout=bounded_timeout)
-    except subprocess.TimeoutExpired:
+
+    def _kill_doctor():
         sigkill = getattr(signal, "SIGKILL", None)
         if sigkill is not None:
             with suppress(OSError):
@@ -850,7 +875,44 @@ def run_doctor(*, timeout=DEFAULT_DOCTOR_TIMEOUT):
         with suppress(Exception):
             if proc.stdout is not None:
                 proc.stdout.close()
+
+    deadline = monotonic() + bounded_timeout
+    buf = bytearray()
+    try:
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                _kill_doctor()
+                return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
+            readable, _, _ = select([fd], [], [], remaining)
+            if not readable:
+                _kill_doctor()
+                return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
+            try:
+                chunk = os.read(fd, 8192)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                break
+            space = MAX_DOCTOR_OUTPUT_BYTES - len(buf)
+            if space > 0:
+                buf.extend(chunk[:space])
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            _kill_doctor()
+            return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
+        code = proc.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        _kill_doctor()
         return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
-    data = raw_out or b""
-    text = data[:MAX_DOCTOR_OUTPUT_BYTES].decode("utf-8", errors="replace")
-    return proc.returncode if proc.returncode is not None else 1, text
+    except OSError:
+        _kill_doctor()
+        return 1, "Failed to read Mistral Vibe doctor output."
+    finally:
+        with suppress(Exception):
+            if proc.stdout is not None:
+                proc.stdout.close()
+    text = _decode_bounded_utf8(bytes(buf), MAX_DOCTOR_OUTPUT_BYTES)
+    return code if code is not None else 1, text
