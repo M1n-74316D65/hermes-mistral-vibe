@@ -1,0 +1,445 @@
+"""Unit tests for the standalone mistral-acp-voice companion plugin (voice/)."""
+import ast
+import base64
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent
+VOICE_DIR = ROOT / "voice"
+
+
+def _install_hermes_stubs():
+    """Install minimal stubs for Hermes provider/scope modules only when absent."""
+    injected = {}
+
+    def ensure(name, attrs):
+        if name in sys.modules:
+            return
+        mod = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(mod, k, v)
+        sys.modules[name] = mod
+        injected[name] = mod
+
+    try:
+        import agent.tts_provider  # noqa: F401
+        import agent.transcription_provider  # noqa: F401
+        return injected
+    except ImportError:
+        pass
+
+    class _Base:
+        @property
+        def name(self):
+            raise NotImplementedError
+
+        @property
+        def display_name(self):
+            return self.name.title()
+
+        def is_available(self):
+            return True
+
+        def list_models(self):
+            return []
+
+        def default_model(self):
+            models = self.list_models()
+            return models[0].get("id") if models else None
+
+    class _TTSProvider(_Base):
+        voice_compatible = False
+
+        def list_voices(self):
+            return []
+
+        def default_voice(self):
+            voices = self.list_voices()
+            return voices[0].get("id") if voices else None
+
+        def warm(self):
+            pass
+
+        def release(self):
+            pass
+
+    class _TranscriptionProvider(_Base):
+        streaming_capable = False
+
+    ensure("agent", {"__path__": []})
+    ensure("agent.tts_provider", {"TTSProvider": _TTSProvider})
+    ensure("agent.transcription_provider", {"TranscriptionProvider": _TranscriptionProvider})
+    return injected
+
+
+def _load_voice_package():
+    injected = _install_hermes_stubs()
+    # Ensure fresh load of voice package under a dedicated module name.
+    pkg_name = "_voice_under_test"
+    for name in list(sys.modules):
+        if name == pkg_name or name.startswith(pkg_name + "."):
+            del sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        pkg_name, VOICE_DIR / "__init__.py", submodule_search_locations=[str(VOICE_DIR)]
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("Unable to load voice/__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = module
+    spec.loader.exec_module(module)
+    return module, injected
+
+
+class FakeProc:
+    def __init__(self, exit_code=None):
+        self._exit_code = exit_code
+
+    def poll(self):
+        return self._exit_code
+
+    def terminate(self):
+        if self._exit_code is None:
+            self._exit_code = -15
+
+    def kill(self):
+        if self._exit_code is None:
+            self._exit_code = -9
+
+    def wait(self, timeout=None):
+        return self._exit_code
+
+
+class FakeWorker:
+    def __init__(self, *, session_id="s-1", fail_on=None, fail_exc=None):
+        self.proc = FakeProc()
+        self.initialized = False
+        self.session = None
+        self.calls = []
+        self.closed = False
+        self.session_id = session_id
+        self.fail_on = fail_on
+        self.fail_exc = fail_exc
+
+    def request(self, method, params, *, deadline):
+        self.calls.append(method)
+        if method == self.fail_on:
+            raise self.fail_exc
+        if method == "initialize":
+            return {"protocolVersion": 1}
+        if method == "session/new":
+            return {"sessionId": self.session_id}
+        if method == "session/close":
+            return {}
+        return {}
+
+    def close(self):
+        self.closed = True
+        self.proc.terminate()
+
+
+class VoicePluginTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.voice, self._stubs = _load_voice_package()
+        self.audio = self.voice._audio
+        self.addCleanup(self._cleanup_stubs)
+
+    def _cleanup_stubs(self):
+        for name in self._stubs:
+            sys.modules.pop(name, None)
+
+    def _make_exec(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return str(path)
+
+    def test_resolve_tts_format_prioritizes_ogg_extension_for_voice_bubbles(self):
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.ogg", "mp3"), "opus")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.OPUS", "wav"), "opus")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.wav", "mp3"), "wav")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.flac", "mp3"), "flac")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.pcm", "mp3"), "pcm")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.mp3", "wav"), "mp3")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply.bin", "ogg"), "opus")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply", "FLAC"), "flac")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply", "bogus"), "mp3")
+        self.assertEqual(self.audio.resolve_tts_format("/tmp/reply", None), "mp3")
+
+    def test_resolve_launcher_precedence_and_rejects_relative_override(self):
+        env_exec = self._make_exec(self.tmp / "env" / "vibe-acp-local")
+        non_exec = self.tmp / "env" / "not-exec"
+        non_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+        prof_exec = self._make_exec(self.tmp / "prof" / "vibe-acp-local")
+        hermes_home = self.tmp / "hermes-home"
+        mp_exec = self._make_exec(
+            hermes_home / "plugins" / "model-providers" / "mistral-acp" / "vibe-acp-local"
+        )
+        plugin_exec = self._make_exec(hermes_home / "plugins" / "mistral-acp" / "vibe-acp-local")
+
+        fake_providers = types.ModuleType("providers")
+        fake_providers.get_provider_profile = lambda name: types.SimpleNamespace(
+            process_command=prof_exec if name == "mistral-acp" else None
+        )
+        fake_hc = types.ModuleType("hermes_constants")
+        fake_hc.get_hermes_home = lambda: str(hermes_home)
+
+        with patch.dict(sys.modules, {"providers": fake_providers, "hermes_constants": fake_hc}):
+            # 1. Absolute executable env override wins.
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": env_exec}, clear=False):
+                self.assertEqual(self.audio.resolve_launcher(), env_exec)
+            # 2. Relative or non-executable env override is ignored -> profile command wins.
+            for bad in ("relative/vibe-acp-local", str(non_exec)):
+                with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": bad}, clear=False):
+                    self.assertEqual(self.audio.resolve_launcher(), prof_exec)
+            # 3. Missing profile command -> model-providers path.
+            fake_providers.get_provider_profile = lambda name: (_ for _ in ()).throw(RuntimeError("no profile"))
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False):
+                self.assertEqual(self.audio.resolve_launcher(), mp_exec)
+            # 4. Remove model-providers -> plugins/mistral-acp path.
+            os.unlink(mp_exec)
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False):
+                self.assertEqual(self.audio.resolve_launcher(), plugin_exec)
+            # 5. Remove plugins/mistral-acp -> sibling vibe-acp-local in repo root.
+            os.unlink(plugin_exec)
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False):
+                resolved = self.audio.resolve_launcher()
+                self.assertEqual(resolved, str(ROOT / "vibe-acp-local"))
+
+    def test_audio_pool_initializes_once_closes_session_and_recovers_stale_worker(self):
+        pool = self.audio.AudioPool(limit=2, idle_seconds=300, max_leases=10)
+        self.addCleanup(pool.close)
+
+        # Two healthy leases initialize once and close each session.
+        w1 = FakeWorker(session_id="s-1")
+        created = [w1]
+        with pool.lease(("h", "l"), lambda: created.pop(0), deadline=1e12) as leased:
+            self.assertIs(leased, w1)
+            self.assertEqual(leased.session["sessionId"], "s-1")
+        with pool.lease(("h", "l"), lambda: FakeWorker("unexpected"), deadline=1e12) as leased:
+            self.assertIs(leased, w1)
+            self.assertEqual(leased.session["sessionId"], "s-1")
+        self.assertEqual(w1.calls, ["initialize", "session/new", "session/close", "session/new", "session/close"])
+        self.assertFalse(w1.closed)
+
+        # Stale worker dies on session/new -> ONE cold replacement recovers.
+        w2 = FakeWorker(session_id="s-2")
+        w1.fail_on = "session/new"
+        w1.fail_exc = RuntimeError("broken pipe")
+        spawns = [w2]
+        with pool.lease(("h", "l"), lambda: spawns.pop(0), deadline=1e12) as leased:
+            self.assertIs(leased, w2)
+            self.assertEqual(leased.session["sessionId"], "s-2")
+        self.assertTrue(w1.closed)
+        self.assertEqual(w2.calls, ["initialize", "session/new", "session/close"])
+
+        # AudioNotStarted on reused worker is NOT retried.
+        w2.fail_on = "session/new"
+        w2.fail_exc = self.audio.AudioNotStarted("refused")
+        spawn_count = 0
+
+        def count_create():
+            nonlocal spawn_count
+            spawn_count += 1
+            return FakeWorker()
+
+        with self.assertRaises(self.audio.AudioNotStarted):
+            with pool.lease(("h", "l"), count_create, deadline=1e12):
+                pass
+        self.assertEqual(spawn_count, 0)
+
+        # Cold worker failure is NOT retried.
+        cold = FakeWorker(fail_on="session/new", fail_exc=RuntimeError("cold crash"))
+        cold_spawns = 0
+
+        def cold_create():
+            nonlocal cold_spawns
+            cold_spawns += 1
+            return cold
+
+        with self.assertRaises(RuntimeError):
+            with pool.lease(("h", "l"), cold_create, deadline=1e12):
+                pass
+        self.assertEqual(cold_spawns, 1)
+        self.assertTrue(cold.closed)
+
+    def test_tts_provider_synthesize_writes_decoded_bytes_atomically_and_rejects_foreign_scope(self):
+        provider = self.voice.MistralACPTTSProvider()
+        self.assertEqual(provider.name, "mistral-acp")
+        self.assertTrue(provider.voice_compatible)
+        self.assertEqual(provider.list_models()[0]["id"], "voxtral-mini-tts-latest")
+        self.assertEqual(provider.list_voices()[0]["id"], "gb_jane_neutral")
+
+        # Foreign/unbound scope -> is_available() False and synthesize raises.
+        out = self.tmp / "out.ogg"
+        with patch.object(self.audio, "pool_home", return_value=None), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"):
+            self.assertFalse(provider.is_available())
+            with self.assertRaises(RuntimeError):
+                provider.synthesize("hello", str(out))
+        self.assertFalse(out.exists())
+
+        # Happy path writes atomically and resolves .ogg -> opus.
+        seen = {}
+
+        def fake_call_tts(text, *, voice=None, model=None, fmt="mp3", timeout=120.0):
+            seen.update(text=text, voice=voice, model=model, fmt=fmt, timeout=timeout)
+            return b"OggS-decoded-opus"
+
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "call_tts", side_effect=fake_call_tts):
+            self.assertTrue(provider.is_available())
+            returned = provider.synthesize("Hello", str(out), voice="gb_jane_neutral", speed=1.5, format="mp3", extra_key=1)
+        self.assertEqual(returned, str(out))
+        self.assertEqual(out.read_bytes(), b"OggS-decoded-opus")
+        self.assertEqual(seen["fmt"], "opus")
+        self.assertEqual(list(self.tmp.glob(".mistral-acp-tts-*")), [])
+
+    def test_stt_provider_transcribe_never_raises_on_missing_oversized_or_rpc_errors(self):
+        provider = self.voice.MistralACPSTTProvider()
+        self.assertEqual(provider.name, "mistral-acp")
+        self.assertFalse(provider.streaming_capable)
+        self.assertEqual(provider.list_models()[0]["id"], "voxtral-mini-latest")
+
+        # Foreign scope
+        with patch.object(self.audio, "pool_home", return_value=None):
+            res = provider.transcribe(str(self.tmp / "missing.ogg"))
+        self.assertFalse(res["success"])
+        self.assertEqual(res["transcript"], "")
+        self.assertEqual(res["provider"], "mistral-acp")
+
+        # Missing file
+        with patch.object(self.audio, "pool_home", return_value="/home/local"):
+            res = provider.transcribe(str(self.tmp / "missing.ogg"))
+            self.assertFalse(res["success"])
+            self.assertEqual(res["provider"], "mistral-acp")
+
+            # Empty file
+            empty = self.tmp / "empty.ogg"
+            empty.write_bytes(b"")
+            res = provider.transcribe(str(empty))
+            self.assertFalse(res["success"])
+
+            # Oversized (> 25 MiB) without writing 25 MiB to disk: sparse file
+            big = self.tmp / "big.ogg"
+            with open(big, "wb") as f:
+                f.truncate(self.audio.MAX_STT_AUDIO_BYTES + 1)
+            res = provider.transcribe(str(big))
+            self.assertFalse(res["success"])
+
+            # Valid file + error mapping (never raises, never echoes secrets)
+            good = self.tmp / "clip.ogg"
+            good.write_bytes(b"OggS-audio-sample")
+            secret = "KEYMARK-secret-audio-error"
+            for exc in (
+                self.audio.AudioNotStarted("not started"),
+                self.audio.AudioBackendError(secret, 401, {"error": {"message": secret}}),
+                self.audio.AudioBackendError(secret, 402, {"error": {"message": secret}}),
+                self.audio.AudioBackendError(secret, 429, {"error": {"message": secret}}),
+                self.audio.AudioConnectionError(secret),
+                TimeoutError(secret),
+                ValueError(secret),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    with patch.object(self.audio, "call_stt", side_effect=exc):
+                        res = provider.transcribe(str(good), prompt="ignore me")
+                    self.assertFalse(res["success"])
+                    self.assertEqual(res["transcript"], "")
+                    self.assertEqual(res["provider"], "mistral-acp")
+                    self.assertNotIn(secret, str(res))
+
+            # Happy path safely ignores prompt kwarg
+            seen = {}
+
+            def fake_call_stt(data, *, file_name="audio.ogg", model=None, language=None, timeout=120.0):
+                seen.update(data=data, file_name=file_name, model=model, language=language)
+                return {"text": "Transcribed hello", "model": "voxtral-mini-latest", "language": "en"}
+
+            with patch.object(self.audio, "call_stt", side_effect=fake_call_stt):
+                res = provider.transcribe(str(good), language="en", prompt="hint ignored", unknown=True)
+            self.assertEqual(res, {
+                "success": True,
+                "transcript": "Transcribed hello",
+                "provider": "mistral-acp",
+            })
+            self.assertEqual(seen["data"], b"OggS-audio-sample")
+            self.assertEqual(seen["file_name"], "clip.ogg")
+            self.assertEqual(seen["language"], "en")
+
+        # register() registers both TTS and STT providers
+        registered = {}
+        ctx = types.SimpleNamespace(
+            register_tts_provider=lambda p: registered.__setitem__("tts", p),
+            register_transcription_provider=lambda p: registered.__setitem__("stt", p),
+        )
+        self.voice.register(ctx)
+        self.assertIsInstance(registered["tts"], self.voice.MistralACPTTSProvider)
+        self.assertIsInstance(registered["stt"], self.voice.MistralACPSTTProvider)
+
+        # Confirm base64 roundtrip inside call_tts and call_stt (no echo)
+        fake_w = FakeWorker(session_id="s-ok")
+        raw_audio = b"ID3-mp3-bytes"
+        b64_audio = base64.b64encode(raw_audio).decode("ascii")
+        orig_req = fake_w.request
+
+        def audio_req(method, params, *, deadline):
+            if method == self.audio.TTS_RPC:
+                return {"audioBase64": b64_audio, "format": "mp3"}
+            if method == self.audio.STT_RPC:
+                return {"text": "ok text", "model": "voxtral-mini-latest", "language": "en"}
+            return orig_req(method, params, deadline=deadline)
+
+        fake_w.request = audio_req
+        tmp_pool = self.audio.AudioPool()
+        self.addCleanup(tmp_pool.close)
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "POOL", tmp_pool), \
+                patch.object(self.audio, "AudioWorker", return_value=fake_w):
+            self.assertEqual(self.audio.call_tts("hi"), raw_audio)
+            self.assertEqual(
+                self.audio.call_stt(raw_audio, file_name="note.mp3"),
+                {"text": "ok text", "model": "voxtral-mini-latest", "language": "en"},
+            )
+
+    def test_voice_package_imports_only_stdlib_and_hermes_core(self):
+        allowed_hermes_roots = {
+            "agent", "hermes_constants", "hermes_scope", "providers",
+        }
+        parent_modules = {p.stem for p in ROOT.glob("*.py")}
+        py_files = sorted(VOICE_DIR.glob("*.py"))
+        self.assertTrue(py_files)
+        for path in py_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(top, parent_modules, f"{path.name} imports parent module {alias.name}")
+                        self.assertTrue(
+                            top in sys.stdlib_module_names or top in allowed_hermes_roots,
+                            f"{path.name} imports disallowed module {alias.name}",
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    self.assertEqual(node.level, 0, f"{path.name} uses relative import")
+                    if node.module:
+                        top = node.module.split(".")[0]
+                        self.assertNotIn(top, parent_modules, f"{path.name} imports parent module {node.module}")
+                        self.assertTrue(
+                            top in sys.stdlib_module_names or top in allowed_hermes_roots,
+                            f"{path.name} imports disallowed module {node.module}",
+                        )
+
+
+if __name__ == "__main__":
+    unittest.main()
