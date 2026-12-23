@@ -23,6 +23,7 @@ What the fork changes:
 - Looks for the plugin's Vibe in a folder of the plugin's own, `~/.local/share/hermes-mistral-acp/tools`, never among uv tools, and gives that Vibe a sign-in folder of the plugin's own, `~/.local/share/hermes-mistral-acp/vibe-home`, as its `VIBE_HOME`, which the launcher sets for that Vibe alone; `MISTRAL_ACP_VIBE_TOOL_DIR` and `MISTRAL_ACP_VIBE_HOME` name other folders, and an install that set `VIBE_HOME` keeps it. When that Vibe is missing or cannot start, Hermes shows one message that names `vibe-acp-local --doctor` and does not retry. `--sign-in` uses Vibe's device code unless `VIBE_CLI_OIDC_FLOW` says otherwise. When Vibe is not signed in, Hermes' message names `vibe-acp-local --sign-in`.
 - Initializes each warm worker process once, recovers once with a cold worker when a reused worker dies on `session/new`, keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.
 - Adds contract tests that run the real Vibe 3.2.8 wheel against a local fake Mistral server, and a GitHub Actions workflow.
+- Adds `_hermes/v1/tts` and `_hermes/v1/stt` audio extensions on the local Vibe session and ships the standalone `mistral-acp-voice` companion plugin under `voice/` for Voxtral TTS and STT (see Voice (TTS and STT) below).
 
 Status and known limits:
 
@@ -67,7 +68,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 23 of 23 present
+OK   internals: 29 of 29 present
 OK   sign-in: authenticated (os_keyring)
 ```
 
@@ -91,7 +92,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 23 of 23 present
+OK   internals: 29 of 29 present
 INFO sign-in-url: https://…
 INFO sign-in-code: ABCD-EFGH
 INFO sign-in-expires: 2026-12-19T14:25:47Z
@@ -110,7 +111,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (plugin default)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 23 of 23 present
+OK   internals: 29 of 29 present
 OK   sign-out: signed out
 ```
 
@@ -172,6 +173,33 @@ Other errors that are not Mistral HTTP or network failures reach Hermes as a gen
 Vibe 3.2.8 retries a 429, a 5xx and a network failure by itself. For each call the plugin lowers that retry budget to 10 seconds less than the first-token window (streamed) or than the remaining request time (not streamed), never above Vibe's own `api_retry_max_elapsed_time` (300 seconds by default), so that the last failure reaches Hermes with its status before that window ends. In a streamed reply, once a first chunk (text, reasoning or a tool call) has arrived, Vibe retries nothing: the failure ends the call and reaches Hermes as listed above. A refused key or an expired sign-in (401) is asked of Vibe again once, and the request is sent again only when Vibe then gives a different credential; the retries of the request sent again end 10 seconds before the same window. With an API key in Vibe's `.env` rather than a sign-in, Vibe has no other credential to give, so the request is not sent again: Hermes gets `auth`, and its next call, in a new Vibe session, uses that key again.
 
 Hermes then applies its own policy to what reaches it, as for any provider. It retries a retryable verdict (`rate_limit`, `server_error`, `overloaded`, `timeout`, `unknown`), three attempts by default (`agent.api_max_retries`). After a 5xx it may send the request again without streaming, at most once a minute. For `timeout`, `server_error` and `overloaded` it may then start up to five more rounds after a wait while nothing has been shown yet (`agent.auto_recovery_cycles`). Every call Hermes makes is a new call to Vibe, with Vibe's own retries inside it, so a failure that lasts a whole turn can cost many calls: 18 were measured for a network failure on Hermes Agent 1.0.8. The plugin reports a network failure with an exception that is not a Python `ConnectionError`, so Hermes does not also reconnect it within an attempt (`HERMES_STREAM_RETRIES`). Hermes does not retry `auth`, `billing`, `format_error` or `model_not_found`. When the failure ends a reply that had already shown text, Hermes 1.0.8 does not retry it: it keeps the text and asks the model to continue, up to three more calls (a context overflow ends the turn instead).
+
+## Voice (TTS and STT)
+
+Hermes Agent 1.0.8 does not call `register(ctx)` on `kind: model-provider` plugins, so voice support ships as a separate standalone companion plugin in `voice/` (`mistral-acp-voice`). It reuses the local authenticated Mistral Vibe session via `_hermes/v1/tts` and `_hermes/v1/stt` and keeps the same fail-closed local launch profile guard (`pool_home()`).
+
+Install the companion plugin alongside `mistral-acp`:
+
+```sh
+hermes plugins install M1n-74316D65/hermes-mistral-vibe#voice --enable
+```
+
+Configure `config.yaml` to select `mistral-acp` for speech output and transcription:
+
+```yaml
+tts:
+  provider: mistral-acp
+stt:
+  provider: mistral-acp
+```
+
+Supported formats and limits:
+
+- **TTS**: outputs `opus` (Ogg/Opus voice bubbles without `ffmpeg` when writing `.ogg`/`.opus`), `mp3`, `wav`, `flac`, or `pcm`, up to 10,000 characters per call. Default model: `voxtral-mini-tts-latest`; default voice: `gb_jane_neutral`.
+- **STT**: transcribes batch audio files up to 25 MiB (`34 MiB` base64 cap on the Vibe side). Default model: `voxtral-mini-latest` (falls back from Vibe's realtime default). Any Hermes `prompt` hint is safely ignored.
+- **Profile isolation**: hosted, foreign-profile, and unbound multiplex requests report `is_available() == False` and fail closed rather than touching the launch user's Vibe session.
+
+**Billing caveat:** Mistral does not guarantee whether Voxtral TTS/STT requests sent through the local Vibe session draw from the Vibe allowance or the API allowance. Verify empirically on your account before relying on a subscription allowance.
 
 ## Development
 

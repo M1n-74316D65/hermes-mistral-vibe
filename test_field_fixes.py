@@ -631,12 +631,14 @@ class ReadmeFieldFixesTest(unittest.TestCase):
         subscription_lines = [line for line in lines[lines.index("## Install"):]
                               if "subscription" in line.lower()]
         with self.subTest(check="subscription lines"):
-            self.assertEqual(len(subscription_lines), 3)
+            self.assertEqual(len(subscription_lines), 4)
             self.assertEqual(subscription_lines[0], LINE_17)
             self.assertTrue(subscription_lines[1].startswith("- **Billing is not guaranteed.**"))
             self.assertTrue(subscription_lines[2].startswith("Mistral's billing documentation says"))
             self.assertIn("(https://docs.mistral.ai/admin/billing-usage/subscriptions, read on 2026-12-22)",
                           subscription_lines[2])
+            self.assertTrue(subscription_lines[3].startswith("**Billing caveat:**"))
+            self.assertIn("Voxtral TTS/STT", subscription_lines[3])
         diagnose_lines = self.section("## Diagnose").split("\n")
         with self.subTest(section="Diagnose"):
             self.assertIn(DIAGNOSE_TOOL_DIR, diagnose_lines)

@@ -26,6 +26,7 @@ ABOUT = (
     "- Looks for the plugin's Vibe in a folder of the plugin's own, `~/.local/share/hermes-mistral-acp/tools`, never among uv tools, and gives that Vibe a sign-in folder of the plugin's own, `~/.local/share/hermes-mistral-acp/vibe-home`, as its `VIBE_HOME`, which the launcher sets for that Vibe alone; `MISTRAL_ACP_VIBE_TOOL_DIR` and `MISTRAL_ACP_VIBE_HOME` name other folders, and an install that set `VIBE_HOME` keeps it. When that Vibe is missing or cannot start, Hermes shows one message that names `vibe-acp-local --doctor` and does not retry. `--sign-in` uses Vibe's device code unless `VIBE_CLI_OIDC_FLOW` says otherwise. When Vibe is not signed in, Hermes' message names `vibe-acp-local --sign-in`.\n"
     "- Initializes each warm worker process once, recovers once with a cold worker when a reused worker dies on `session/new`, keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.\n"
     "- Adds contract tests that run the real Vibe 3.2.8 wheel against a local fake Mistral server, and a GitHub Actions workflow.\n"
+    "- Adds `_hermes/v1/tts` and `_hermes/v1/stt` audio extensions on the local Vibe session and ships the standalone `mistral-acp-voice` companion plugin under `voice/` for Voxtral TTS and STT (see Voice (TTS and STT) below).\n"
     "\n"
     "Status and known limits:\n"
     "\n"
@@ -54,6 +55,7 @@ HEADINGS = [
     "## Billing and the `--hermes-native` fallback",
     "## Timeouts",
     "## Errors",
+    "## Voice (TTS and STT)",
     "## Development",
 ]
 

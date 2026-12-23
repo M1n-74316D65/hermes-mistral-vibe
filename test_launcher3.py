@@ -53,6 +53,12 @@ REQUIRED = (
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
     "mistralai.client.errors:MistralError",
     "httpx2:TransportError",
+    "mistralai.client:Mistral",
+    "mistralai.client.utils.retries:BackoffStrategy",
+    "mistralai.client.utils.retries:RetryConfig",
+    "vibe.utils.http:VibeAsyncHTTPClient",
+    "vibe.utils.http:build_ssl_context",
+    "vibe.utils.http:get_user_agent",
 )
 # The 20 allowlist names of e52a1b5 plus VIBE_CLI_OIDC_FLOW (N3), literally.
 ALLOWLIST = (
@@ -395,10 +401,10 @@ class Launcher3Test(SignInCase):
                 self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
     def test_required_symbols_exact(self):
-        self.assertEqual(len(REQUIRED), 23)
-        self.assertEqual(len(set(REQUIRED)), 23)
+        self.assertEqual(len(REQUIRED), 29)
+        self.assertEqual(len(set(REQUIRED)), 29)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
-        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 23)
+        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 29)
 
     def test_sign_in_code_line(self):
         url_line = f"INFO sign-in-url: {URL}"

@@ -344,7 +344,7 @@ class DoctorFilesTest(unittest.TestCase):
             "check uv-tool-dir:",
             "vibe-python",
             "OK   vibe-version: 3.2.8 (validated)",
-            "OK   internals: 23 of 23 present",
+            "OK   internals: 29 of 29 present",
             "OK   sign-in: authenticated",
             "FAIL",
             "SKIP",

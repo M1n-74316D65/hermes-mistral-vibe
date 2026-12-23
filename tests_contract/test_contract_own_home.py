@@ -24,7 +24,7 @@ KEY_A = "KEYMARK-home-a-not-a-real-provider-key"
 KEY_B = "KEYMARK-home-b-not-a-real-provider-key"
 KEY = "KEYMARK-not-a-real-provider-key"
 PYTHON_PREFIX = "OK   vibe-python: "
-CHECKS_OK = ["OK   vibe-version: 3.2.8 (validated)", "OK   internals: 23 of 23 present"]
+CHECKS_OK = ["OK   vibe-version: 3.2.8 (validated)", "OK   internals: 29 of 29 present"]
 SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
 SIGNED_OUT = "FAIL sign-in: not authenticated"
 

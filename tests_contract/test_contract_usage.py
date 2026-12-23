@@ -267,8 +267,10 @@ class FakeUsageTest(unittest.TestCase):
     def test_signature(self):
         params = inspect.signature(fake_mistral.FakeMistral.__init__).parameters
         self.assertEqual(list(params), ["self", "scenario", "error_status", "error_body", "error_times", "sign_in",
-                                        "sign_in_key", "usage"])
+                                        "sign_in_key", "usage", "audio_bytes", "transcript_text"])
         self.assertIsNone(params["usage"].default)
+        self.assertIsNone(params["audio_bytes"].default)
+        self.assertIsNone(params["transcript_text"].default)
 
 
 if __name__ == "__main__":

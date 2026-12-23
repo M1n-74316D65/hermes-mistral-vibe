@@ -17,7 +17,8 @@ MODULE_NAMES = (
     "vibe.app_server", "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness",
     "mistralai_vibe_local_harness.vibe", "mistralai_vibe_local_harness.vibe.adapters",
     "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol", "mistralai",
-    "mistralai.client", "mistralai.client.errors", "httpx2",
+    "mistralai.client", "mistralai.client.errors", "mistralai.client.utils",
+    "mistralai.client.utils.retries", "vibe.utils", "vibe.utils.http", "httpx2",
 )
 START_ENV = {
     "MISTRAL_API_KEY": KEY, "DEBUG_MODE": "1", "VIBE_ENABLE_TELEMETRY": "true",
