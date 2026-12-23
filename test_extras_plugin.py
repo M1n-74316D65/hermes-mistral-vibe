@@ -1,7 +1,10 @@
 """Unit tests for the standalone mistral-acp-extras plugin (manifest + ACP transport)."""
+import argparse
 import ast
 import base64
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +20,74 @@ ROOT = Path(__file__).resolve().parent
 EXTRAS_DIR = ROOT / "extras"
 MANIFEST_PATH = EXTRAS_DIR / "plugin.yaml"
 ACP_EXTRAS_PATH = EXTRAS_DIR / "acp_extras.py"
+EXTRAS_INIT_PATH = EXTRAS_DIR / "__init__.py"
+
+
+def _install_hermes_stubs():
+    """Install minimal stubs for Hermes WebSearchProvider only when absent."""
+    injected = {}
+
+    def ensure(name, attrs):
+        if name in sys.modules:
+            return
+        mod = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(mod, k, v)
+        sys.modules[name] = mod
+        injected[name] = mod
+
+    try:
+        import agent.web_search_provider  # noqa: F401
+        return injected
+    except ImportError:
+        pass
+
+    class _WebSearchProvider:
+        @property
+        def name(self):
+            raise NotImplementedError
+
+        @property
+        def display_name(self):
+            return self.name
+
+        def is_available(self):
+            raise NotImplementedError
+
+        def supports_search(self):
+            return True
+
+        def is_keyless_available(self):
+            return False
+
+        def supports_extract(self):
+            return False
+
+        def search(self, query, limit=5):
+            raise NotImplementedError
+
+    ensure("agent", {"__path__": []})
+    ensure("agent.web_search_provider", {"WebSearchProvider": _WebSearchProvider})
+    return injected
+
+
+def _load_extras_package():
+    injected = _install_hermes_stubs()
+    pkg_name = "_extras_under_test"
+    for name in list(sys.modules):
+        if name == pkg_name or name.startswith(pkg_name + "."):
+            del sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        pkg_name,
+        EXTRAS_INIT_PATH,
+        submodule_search_locations=[str(EXTRAS_DIR)],
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load {EXTRAS_INIT_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = module
+    spec.loader.exec_module(module)
+    return module, injected
 
 
 def _load_acp_extras():
@@ -196,34 +267,47 @@ class ExtrasPluginTransportTest(unittest.TestCase):
 
     def test_extras_import_hygiene_ast(self):
         self.assertTrue(ACP_EXTRAS_PATH.is_file(), "extras/acp_extras.py is missing")
+        self.assertTrue(EXTRAS_INIT_PATH.is_file(), "extras/__init__.py is missing")
         allowed_hermes_roots = {"agent", "hermes_constants", "hermes_scope", "providers"}
         parent_modules = {p.stem for p in ROOT.glob("*.py")}
-        tree = ast.parse(ACP_EXTRAS_PATH.read_text(encoding="utf-8"), filename=str(ACP_EXTRAS_PATH))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    self.assertNotIn(top, parent_modules, f"imports parent module {alias.name}")
-                    self.assertTrue(
-                        top in sys.stdlib_module_names or top in allowed_hermes_roots,
-                        f"imports disallowed module {alias.name}",
-                    )
-            elif isinstance(node, ast.ImportFrom):
-                self.assertEqual(node.level, 0, "uses relative import")
-                if node.module:
-                    top = node.module.split(".")[0]
-                    self.assertNotIn(top, parent_modules, f"imports parent module {node.module}")
-                    self.assertTrue(
-                        top in sys.stdlib_module_names or top in allowed_hermes_roots,
-                        f"imports disallowed module {node.module}",
-                    )
-        # Hermes core imports must remain lazy (not at module top level).
-        for node in tree.body:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertIn(alias.name.split(".")[0], sys.stdlib_module_names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                self.assertIn(node.module.split(".")[0], sys.stdlib_module_names)
+        for target in (ACP_EXTRAS_PATH, EXTRAS_INIT_PATH):
+            with self.subTest(file=target.name):
+                tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            top = alias.name.split(".")[0]
+                            self.assertNotIn(top, parent_modules, f"{target.name} imports parent module {alias.name}")
+                            self.assertTrue(
+                                top in sys.stdlib_module_names or top in allowed_hermes_roots,
+                                f"{target.name} imports disallowed module {alias.name}",
+                            )
+                    elif isinstance(node, ast.ImportFrom):
+                        self.assertEqual(node.level, 0, f"{target.name} uses relative import")
+                        if node.module:
+                            top = node.module.split(".")[0]
+                            self.assertNotIn(top, parent_modules, f"{target.name} imports parent module {node.module}")
+                            self.assertTrue(
+                                top in sys.stdlib_module_names or top in allowed_hermes_roots,
+                                f"{target.name} imports disallowed module {node.module}",
+                            )
+                if target == ACP_EXTRAS_PATH:
+                    # Hermes core imports in acp_extras.py must remain lazy (not at module top level).
+                    for node in tree.body:
+                        if isinstance(node, ast.Import):
+                            for alias in node.names:
+                                self.assertIn(alias.name.split(".")[0], sys.stdlib_module_names)
+                        elif isinstance(node, ast.ImportFrom) and node.module:
+                            self.assertIn(node.module.split(".")[0], sys.stdlib_module_names)
+                else:
+                    # extras/__init__.py may only import stdlib + agent.web_search_provider at top level.
+                    for node in tree.body:
+                        if isinstance(node, ast.Import):
+                            for alias in node.names:
+                                self.assertIn(alias.name.split(".")[0], sys.stdlib_module_names)
+                        elif isinstance(node, ast.ImportFrom) and node.module:
+                            if node.module.split(".")[0] not in sys.stdlib_module_names:
+                                self.assertEqual(node.module, "agent.web_search_provider")
 
     def test_pool_home_fail_closed_on_foreign_or_unscoped_multiplex(self):
         extras = _load_acp_extras()
@@ -695,6 +779,538 @@ sys.stdout.flush()
                 code, out = extras.run_doctor(timeout=0.3)
                 self.assertEqual(code, 124)
                 self.assertIn("timed out", out.lower())
+
+
+class ExtrasPluginRegistrationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.plugin, self._stubs = _load_extras_package()
+        self.extras = self.plugin._extras
+        self.addCleanup(self._cleanup_stubs)
+
+    def _cleanup_stubs(self):
+        for name in self._stubs:
+            sys.modules.pop(name, None)
+
+    def test_web_search_provider_contract_clamping_and_error_dict(self):
+        from agent.web_search_provider import WebSearchProvider
+
+        provider = self.plugin.MistralACPWebSearchProvider()
+        self.assertIsInstance(provider, WebSearchProvider)
+        self.assertEqual(provider.name, "mistral-acp")
+        self.assertEqual(provider.display_name, "Mistral Vibe ACP (Web Search)")
+        self.assertTrue(provider.supports_search())
+        self.assertFalse(provider.supports_extract())
+        self.assertFalse(provider.is_keyless_available())
+
+        # is_available() reflects both pool_home and resolve_launcher, and swallows exceptions.
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "resolve_launcher", return_value="/usr/bin/true"):
+            self.assertFalse(provider.is_available())
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "resolve_launcher", return_value=None):
+            self.assertFalse(provider.is_available())
+        with patch.object(self.extras, "pool_home", side_effect=RuntimeError("boom")):
+            self.assertFalse(provider.is_available())
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "resolve_launcher", return_value="/usr/bin/true"):
+            self.assertTrue(provider.is_available())
+
+        # Foreign profile fails closed without calling RPC.
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "call_web_search", side_effect=AssertionError("must not call")):
+            res = provider.search("secret query xyz", limit=5)
+        self.assertFalse(res["success"])
+        self.assertNotIn("secret query xyz", res["error"])
+
+        # Happy path: limit=50 clamps to 20, shapes data["web"] and data["answer"].
+        seen = {}
+
+        def fake_search(query, *, limit=5, model=None, timeout=120.0):
+            seen.update(query=query, limit=limit)
+            return {
+                "query": query,
+                "answer": "Mistral summary",
+                "sources": [
+                    {"title": "First", "url": "https://mistral.ai/1"},
+                    {"title": "Second", "url": "https://mistral.ai/2"},
+                ],
+                "model": "mistral-medium-latest",
+            }
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_web_search", side_effect=fake_search):
+            res = provider.search("mistral updates", limit=50)
+        self.assertEqual(seen, {"query": "mistral updates", "limit": 20})
+        self.assertEqual(
+            res,
+            {
+                "success": True,
+                "data": {
+                    "web": [
+                        {"title": "First", "url": "https://mistral.ai/1", "description": "", "position": 1},
+                        {"title": "Second", "url": "https://mistral.ai/2", "description": "", "position": 2},
+                    ],
+                    "answer": "Mistral summary",
+                },
+            },
+        )
+
+        # Invalid queries/limits return error dicts without echoing query.
+        secret_query = "SECRET-SEARCH-TOKEN-99"
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_web_search", side_effect=AssertionError("must not call")):
+            for bad_q, bad_lim in (
+                ("", 5),
+                ("   ", 5),
+                (None, 5),
+                (f"{secret_query}\x00", 5),
+                (secret_query, 0),
+                (secret_query, 101),
+                (secret_query, True),
+                (secret_query, 3.5),
+            ):
+                with self.subTest(bad_q=bad_q, bad_lim=bad_lim):
+                    res = provider.search(bad_q, limit=bad_lim)
+                    self.assertFalse(res["success"])
+                    self.assertNotIn(secret_query, str(res))
+
+        # Error mapping never raises and never leaks secret query/payload.
+        with patch.object(self.extras, "pool_home", return_value="/home/local"):
+            for exc, expected_frag in (
+                (self.extras.ExtrasNotStarted("refused"), "--doctor"),
+                (self.extras.ExtrasBackendError(secret_query, 401, {}), "401"),
+                (self.extras.ExtrasBackendError(secret_query, 402, {}), "402"),
+                (self.extras.ExtrasBackendError(secret_query, 429, {}), "429"),
+                (self.extras.ExtrasBackendError(secret_query, 503, {}), "503"),
+                (self.extras.ExtrasConnectionError(secret_query), "network"),
+                (TimeoutError(secret_query), "timed out"),
+                (ValueError(secret_query), "ValueError"),
+                (OSError(secret_query), "OSError"),
+            ):
+                with self.subTest(exc=repr(exc)):
+                    with patch.object(self.extras, "call_web_search", side_effect=exc):
+                        res = provider.search(secret_query, limit=5)
+                    self.assertFalse(res["success"])
+                    self.assertIn(expected_frag, res["error"])
+                    self.assertNotIn(secret_query, str(res))
+
+    def test_mistral_ocr_tool_local_pdf_image_magic_bytes_url_and_rejections(self):
+        schema = self.plugin.MISTRAL_OCR_SCHEMA
+        self.assertEqual(schema["name"], "mistral_ocr")
+        self.assertIs(schema["parameters"]["additionalProperties"], False)
+        self.assertEqual(schema["parameters"]["properties"]["table_format"]["enum"], ["markdown", "html"])
+
+        def run_ocr(args):
+            raw = self.plugin._handle_mistral_ocr(args)
+            self.assertIsInstance(raw, str)
+            return json.loads(raw)
+
+        # Foreign profile fails closed.
+        secret_path = self.tmp / "secret_invoice.pdf"
+        secret_path.write_bytes(b"%PDF-1.7\nsecret-bytes")
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "call_ocr", side_effect=AssertionError("must not call")):
+            res = run_ocr({"file_path": str(secret_path)})
+        self.assertFalse(res["success"])
+        self.assertNotIn(str(secret_path), json.dumps(res))
+
+        seen_calls = []
+
+        def fake_call_ocr(**kwargs):
+            seen_calls.append(kwargs)
+            return {
+                "model": "mistral-ocr-latest",
+                "pageCount": 2,
+                "pagesProcessed": 2,
+                "pages": [
+                    {"index": 0, "markdown": "# Page 1", "header": "H1", "footer": None},
+                    {"index": 1, "markdown": "Page 2", "header": None, "footer": "F2"},
+                ],
+                "markdown": "# Page 1\n\nPage 2",
+            }
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_ocr", side_effect=fake_call_ocr):
+            # Local PDF
+            res = run_ocr({
+                "file_path": str(secret_path),
+                "pages": "0,1",
+                "table_format": "markdown",
+                "extract_header": True,
+                "extract_footer": False,
+                "model": "mistral-ocr-latest",
+            })
+            self.assertTrue(res["success"])
+            self.assertEqual(res["model"], "mistral-ocr-latest")
+            self.assertEqual(res["page_count"], 2)
+            self.assertEqual(res["pages_processed"], 2)
+            self.assertEqual(len(res["pages"]), 2)
+            self.assertEqual(res["markdown"], "# Page 1\n\nPage 2")
+            self.assertEqual(seen_calls[-1]["mime_type"], "application/pdf")
+            self.assertEqual(seen_calls[-1]["file_name"], "secret_invoice.pdf")
+            self.assertEqual(seen_calls[-1]["pages"], "0,1")
+            self.assertEqual(seen_calls[-1]["table_format"], "markdown")
+            self.assertTrue(seen_calls[-1]["extract_header"])
+
+            # Magic-byte detection overrides .bin extension for PNG, JPEG, WEBP, GIF, PDF.
+            magic_samples = [
+                ("scan_png.bin", b"\x89PNG\r\n\x1a\npng-payload", "image/png"),
+                ("scan_jpg.bin", b"\xff\xd8\xff\xe0jpeg-payload", "image/jpeg"),
+                ("scan_webp.bin", b"RIFF\x12\x34\x56\x78WEBPvp8-payload", "image/webp"),
+                ("scan_gif87.bin", b"GIF87agif-payload", "image/gif"),
+                ("scan_gif89.bin", b"GIF89agif-payload", "image/gif"),
+                ("doc.bin", b"%PDF-1.4pdf-payload", "application/pdf"),
+                # Safe extension fallback when magic bytes are absent.
+                ("fallback.jpg", b"plain-bytes", "image/jpeg"),
+                ("fallback.pdf", b"plain-bytes", "application/pdf"),
+            ]
+            for name, payload, expected_mime in magic_samples:
+                sample = self.tmp / name
+                sample.write_bytes(payload)
+                with self.subTest(sample=name):
+                    res = run_ocr({"file_path": str(sample)})
+                    self.assertTrue(res["success"])
+                    self.assertEqual(seen_calls[-1]["mime_type"], expected_mime)
+                    self.assertEqual(seen_calls[-1]["document_bytes"], payload)
+
+            # URL handling + is_image detection from URL path extension.
+            res = run_ocr({"url": "https://example.com/assets/diagram.PNG?v=1"})
+            self.assertTrue(res["success"])
+            self.assertEqual(seen_calls[-1]["document_url"], "https://example.com/assets/diagram.PNG?v=1")
+            self.assertTrue(seen_calls[-1]["is_image"])
+
+            res = run_ocr({"url": "https://example.com/docs/paper.pdf"})
+            self.assertTrue(res["success"])
+            self.assertEqual(seen_calls[-1]["document_url"], "https://example.com/docs/paper.pdf")
+            self.assertFalse(seen_calls[-1]["is_image"])
+
+            # Both or neither rejected.
+            for bad_args in (
+                {},
+                {"file_path": str(secret_path), "url": "https://example.com/a.pdf"},
+                {"file_path": ""},
+                {"url": "   "},
+            ):
+                with self.subTest(bad_args=bad_args):
+                    res = run_ocr(bad_args)
+                    self.assertFalse(res["success"])
+                    self.assertNotIn(str(secret_path), json.dumps(res))
+
+            # Missing, empty, >25 MiB (sparse), unsupported extension/magic.
+            missing_path = self.tmp / "does_not_exist_secret.pdf"
+            empty_path = self.tmp / "empty_secret.pdf"
+            empty_path.write_bytes(b"")
+            big_path = self.tmp / "huge_secret.pdf"
+            with open(big_path, "wb") as handle:
+                handle.truncate(self.extras.MAX_OCR_DOCUMENT_BYTES + 1)
+            bad_ext = self.tmp / "notes_secret.txt"
+            bad_ext.write_bytes(b"just plain text")
+
+            for bad_file in (missing_path, empty_path, big_path, bad_ext):
+                with self.subTest(bad_file=bad_file.name):
+                    res = run_ocr({"file_path": str(bad_file)})
+                    self.assertFalse(res["success"])
+                    self.assertNotIn(str(bad_file), json.dumps(res))
+                    self.assertNotIn(bad_file.name, json.dumps(res))
+
+            # Backend/unexpected errors never echo path, URL, or raw bytes.
+            secret_url = "https://user:pass@private.example/secret-doc.pdf?tok=TOPSECRET"
+            secret_payload = b"SENSITIVE-BYTES-MARKER-77"
+            secret_file = self.tmp / "confidential_file.pdf"
+            secret_file.write_bytes(b"%PDF-1.4" + secret_payload)
+            for exc in (
+                self.extras.ExtrasNotStarted(secret_url),
+                self.extras.ExtrasBackendError(secret_url, 401, {}),
+                self.extras.ExtrasBackendError(secret_url, 402, {}),
+                self.extras.ExtrasBackendError(secret_url, 429, {}),
+                self.extras.ExtrasConnectionError(secret_url),
+                TimeoutError(secret_url),
+                ValueError(secret_url),
+                OSError(f"{secret_file} {secret_payload!r}"),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    with patch.object(self.extras, "call_ocr", side_effect=exc):
+                        res = run_ocr({"file_path": str(secret_file)})
+                        self.assertFalse(res["success"])
+                        blob = json.dumps(res)
+                        self.assertNotIn(str(secret_file), blob)
+                        self.assertNotIn(secret_url, blob)
+                        self.assertNotIn("SENSITIVE-BYTES-MARKER-77", blob)
+                        res_url = run_ocr({"url": secret_url})
+                        self.assertFalse(res_url["success"])
+                        self.assertNotIn(secret_url, json.dumps(res_url))
+
+            # Static safe ValueErrors from acp_extras pass through cleanly.
+            with patch.object(self.extras, "call_ocr", side_effect=ValueError("OCR document URL must use https")):
+                res = run_ocr({"url": "http://private.example/leak.pdf"})
+                self.assertFalse(res["success"])
+                self.assertEqual(res["error"], "OCR document URL must use https")
+
+    def test_vibe_status_slash_quota_models_doctor_signed_out_and_unknown_arg(self):
+        status_payload = {
+            "vibeVersion": "3.2.7",
+            "backend": "mistral",
+            "activeModel": "mistral-medium-latest",
+            "modelsCount": 7,
+            "endpointHost": "https://api.mistral.ai",
+            "signedIn": True,
+            "authReason": None,
+            "billingAvailable": True,
+            "subscription": {"planName": "Pro", "vibePaygEnabled": True},
+            "budget": {
+                "hasAllowance": True,
+                "usagePercentage": 42.5,
+                "resetAt": "2027-01-01T00:00:00Z",
+                "paygEnabled": True,
+                "windows": [
+                    {"name": "week", "usagePercentage": 15.0, "resetsAt": "2026-12-28T00:00:00Z"},
+                ],
+            },
+            # Must never appear in formatted output even if unexpectedly present.
+            "api_key": {"preview": "sk-...LEAK", "token": "SECRET_TOKEN_XYZ"},
+        }
+        signed_out_payload = {
+            "vibeVersion": "3.2.7",
+            "backend": "mistral",
+            "activeModel": None,
+            "modelsCount": 0,
+            "endpointHost": "https://api.mistral.ai",
+            "signedIn": False,
+            "authReason": "missing_credentials",
+            "billingAvailable": False,
+            "subscription": None,
+            "budget": None,
+        }
+        no_billing_payload = dict(
+            status_payload,
+            billingAvailable=False,
+            budget=None,
+        )
+        no_allowance_payload = dict(
+            status_payload,
+            budget={
+                "hasAllowance": False,
+                "usagePercentage": None,
+                "resetAt": None,
+                "paygEnabled": False,
+                "windows": [],
+            },
+        )
+        models_payload = [
+            {"id": "mistral-medium-latest", "contextLength": 131072, "supportsImages": True},
+            {"id": "devstral-small-latest", "contextLength": 65536, "supportsImages": False},
+        ]
+
+        # Foreign profile fails closed.
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "call_status", side_effect=AssertionError("must not call")):
+            for arg in ("", "quota", "models", "doctor"):
+                out = self.plugin._handle_vibe_status_slash(arg)
+                self.assertIn("local launch profile", out)
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"):
+            # Quota / status / empty / None
+            with patch.object(self.extras, "call_status", return_value=status_payload) as mock_status:
+                for arg in ("", "  QUOTA  ", "status", None):
+                    out = self.plugin._handle_vibe_status_slash(arg)
+                    self.assertIn("Mistral Vibe status", out)
+                    self.assertIn("3.2.7", out)
+                    self.assertIn("mistral-medium-latest", out)
+                    self.assertIn("7", out)
+                    self.assertIn("https://api.mistral.ai", out)
+                    self.assertIn("Signed in", out)
+                    self.assertIn("Pro", out)
+                    self.assertIn("42.5%", out)
+                    self.assertIn("2027-01-01T00:00:00Z", out)
+                    self.assertIn("PAYG", out)
+                    self.assertIn("week", out)
+                    self.assertIn("15.0%", out)
+                    self.assertIn("2026-12-28T00:00:00Z", out)
+                    self.assertNotIn("api_key", out)
+                    self.assertNotIn("sk-...LEAK", out)
+                    self.assertNotIn("SECRET_TOKEN_XYZ", out)
+                self.assertEqual(mock_status.call_count, 4)
+                mock_status.assert_called_with(include_billing=True)
+
+            # Signed out
+            with patch.object(self.extras, "call_status", return_value=signed_out_payload):
+                out = self.plugin._handle_vibe_status_slash("")
+                self.assertIn("Not signed in", out)
+                self.assertIn("missing_credentials", out)
+                self.assertIn("vibe-acp-local --sign-in", out)
+
+            # Billing unavailable / no allowance
+            with patch.object(self.extras, "call_status", return_value=no_billing_payload):
+                out = self.plugin._handle_vibe_status_slash("quota")
+                self.assertIn("unavailable", out.lower())
+            with patch.object(self.extras, "call_status", return_value=no_allowance_payload):
+                out = self.plugin._handle_vibe_status_slash("quota")
+                self.assertIn("No allowance", out)
+
+            # Models
+            with patch.object(self.extras, "call_models", return_value=models_payload):
+                out = self.plugin._handle_vibe_status_slash("models")
+                self.assertIn("mistral-medium-latest", out)
+                self.assertIn("131072", out)
+                self.assertIn("images", out)
+                self.assertIn("devstral-small-latest", out)
+                self.assertIn("No models reported.", self.plugin.format_models_report([]))
+
+            # Doctor
+            with patch.object(self.extras, "run_doctor", return_value=(0, "all good")):
+                out = self.plugin._handle_vibe_status_slash("doctor")
+                self.assertIn("0", out)
+                self.assertIn("all good", out)
+
+            # Unknown subcommand (and non-str) MUST NOT echo argument.
+            bad_secret = "SECRET-UNKNOWN-SUBCMD-555"
+            out = self.plugin._handle_vibe_status_slash(bad_secret)
+            self.assertEqual(out, "Usage: /vibe-status [quota|models|doctor]")
+            self.assertNotIn(bad_secret, out)
+            out_nonstr = self.plugin._handle_vibe_status_slash([bad_secret])
+            self.assertEqual(out_nonstr, "Usage: /vibe-status [quota|models|doctor]")
+            self.assertNotIn(bad_secret, out_nonstr)
+
+            # Exceptions never raise.
+            with patch.object(self.extras, "call_status", side_effect=self.extras.ExtrasNotStarted("boom")):
+                out = self.plugin._handle_vibe_status_slash("quota")
+                self.assertIn("--doctor", out)
+
+    def test_vibe_status_cli_flags_json_no_billing_models_doctor(self):
+        parser = argparse.ArgumentParser(prog="vibe-status")
+        self.plugin._setup_vibe_status_cli(parser)
+
+        status_payload = {
+            "vibeVersion": "3.2.7",
+            "backend": "mistral",
+            "activeModel": "mistral-medium-latest",
+            "modelsCount": 3,
+            "endpointHost": "https://api.mistral.ai",
+            "signedIn": True,
+            "authReason": None,
+            "billingAvailable": False,
+            "subscription": None,
+            "budget": None,
+            "api_key": {"preview": "sk-...NOPE"},
+        }
+        models_payload = [{"id": "mistral-medium-latest", "contextLength": 131072, "supportsImages": True}]
+
+        def run_cli(argv):
+            args = parser.parse_args(argv)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
+                code = self.plugin._run_vibe_status_cli(args)
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        # Foreign profile -> exit 1, error on stderr.
+        with patch.object(self.extras, "pool_home", return_value=None):
+            code, out, err = run_cli([])
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            self.assertIn("local launch profile", err)
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"):
+            # Default status + --json + --no-billing (strips unexpected api_key field)
+            with patch.object(self.extras, "call_status", return_value=status_payload) as mock_status:
+                code, out, err = run_cli(["--json", "--no-billing"])
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            mock_status.assert_called_once_with(include_billing=False)
+            parsed = json.loads(out)
+            self.assertEqual(parsed["vibeVersion"], "3.2.7")
+            self.assertNotIn("api_key", parsed)
+            self.assertNotIn("sk-...NOPE", out)
+
+            # Formatted text status
+            with patch.object(self.extras, "call_status", return_value=status_payload):
+                code, out, err = run_cli([])
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertIn("Mistral Vibe status", out)
+
+            # --models text and JSON
+            with patch.object(self.extras, "call_models", return_value=models_payload):
+                code, out, err = run_cli(["--models"])
+                self.assertEqual(code, 0)
+                self.assertEqual(err, "")
+                self.assertIn("mistral-medium-latest", out)
+                code, out_json, err = run_cli(["--models", "--json"])
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out_json), {"models": models_payload})
+
+            # --doctor returns doctor's exit code (text and JSON)
+            with patch.object(self.extras, "run_doctor", return_value=(78, "check failed")):
+                code, out, err = run_cli(["--doctor"])
+                self.assertEqual(code, 78)
+                self.assertEqual(err, "")
+                self.assertIn("check failed", out)
+                code, out_json, err = run_cli(["--doctor", "--json"])
+                self.assertEqual(code, 78)
+                self.assertEqual(json.loads(out_json), {"exitCode": 78, "output": "check failed"})
+
+            # Error path writes to stderr and exits 1 without leaking secrets.
+            secret = "SECRET-CLI-BOOM"
+            with patch.object(self.extras, "call_status", side_effect=RuntimeError(secret)):
+                code, out, err = run_cli([])
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("RuntimeError", err)
+                self.assertNotIn(secret, err)
+
+    def test_register_honors_config_toggles(self):
+        def collect(config):
+            recorded = {"web": [], "tools": [], "commands": [], "cli": []}
+            ctx = types.SimpleNamespace(
+                get_config=lambda key, default=None: config.get(key, default),
+                register_web_search_provider=lambda p: recorded["web"].append(p),
+                register_tool=lambda **kw: recorded["tools"].append(kw),
+                register_command=lambda name, **kw: recorded["commands"].append((name, kw)),
+                register_cli_command=lambda **kw: recorded["cli"].append(kw),
+            )
+            self.plugin.register(ctx)
+            return recorded
+
+        # Default (empty config) -> all enabled.
+        rec = collect({})
+        self.assertEqual(len(rec["web"]), 1)
+        self.assertIsInstance(rec["web"][0], self.plugin.MistralACPWebSearchProvider)
+        self.assertEqual(len(rec["tools"]), 1)
+        tool_kw = rec["tools"][0]
+        self.assertEqual(tool_kw["name"], "mistral_ocr")
+        self.assertEqual(tool_kw["toolset"], "mistral_ocr")
+        self.assertIs(tool_kw["schema"], self.plugin.MISTRAL_OCR_SCHEMA)
+        self.assertIs(tool_kw["handler"], self.plugin._handle_mistral_ocr)
+        self.assertIs(tool_kw["check_fn"], self.plugin._is_available)
+        self.assertEqual(tool_kw["requires_env"], [])
+        self.assertFalse(tool_kw["is_async"])
+        self.assertEqual(tool_kw["emoji"], "📄")
+        self.assertEqual(len(rec["commands"]), 1)
+        cmd_name, cmd_kw = rec["commands"][0]
+        self.assertEqual(cmd_name, "vibe-status")
+        self.assertIs(cmd_kw["handler"], self.plugin._handle_vibe_status_slash)
+        self.assertEqual(cmd_kw["args_hint"], "[quota|models|doctor]")
+        self.assertEqual(cmd_kw["argument_mode"], "options")
+        self.assertEqual(cmd_kw["busy_policy"], "dispatch")
+        self.assertEqual(len(rec["cli"]), 1)
+        self.assertEqual(rec["cli"][0]["name"], "vibe-status")
+        self.assertIs(rec["cli"][0]["setup_fn"], self.plugin._setup_vibe_status_cli)
+        self.assertIs(rec["cli"][0]["handler_fn"], self.plugin._run_vibe_status_cli)
+
+        # Explicit None stays enabled.
+        rec_none = collect({"enable_web_search": None, "enable_ocr": None, "enable_status": None})
+        self.assertEqual((len(rec_none["web"]), len(rec_none["tools"]), len(rec_none["commands"]), len(rec_none["cli"])), (1, 1, 1, 1))
+
+        # Disable each flag individually.
+        rec_no_ws = collect({"enable_web_search": False})
+        self.assertEqual((len(rec_no_ws["web"]), len(rec_no_ws["tools"]), len(rec_no_ws["commands"]), len(rec_no_ws["cli"])), (0, 1, 1, 1))
+
+        rec_no_ocr = collect({"enable_ocr": False})
+        self.assertEqual((len(rec_no_ocr["web"]), len(rec_no_ocr["tools"]), len(rec_no_ocr["commands"]), len(rec_no_ocr["cli"])), (1, 0, 1, 1))
+
+        rec_no_status = collect({"enable_status": False})
+        self.assertEqual((len(rec_no_status["web"]), len(rec_no_status["tools"]), len(rec_no_status["commands"]), len(rec_no_status["cli"])), (1, 1, 0, 0))
 
 
 if __name__ == "__main__":
