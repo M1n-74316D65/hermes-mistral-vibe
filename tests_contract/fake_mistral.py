@@ -17,10 +17,52 @@ SCENARIOS = ("text", "stream", "tool_call", "reasoning_tool_call", "429_once", "
 COMPLETIONS_PATH = "/v1/chat/completions"
 SPEECH_PATH = "/v1/audio/speech"
 TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
+CONVERSATIONS_PATH = "/v1/conversations"
+OCR_PATH = "/v1/ocr"
+BILLING_SUBSCRIPTION_PATH = "/v1/billing/subscription"
+BILLING_BUDGET_PATH = "/v1/billing/budget"
 MANAGED_CONFIG_PATH = "/api/v1/code/managed-config"
 DEFAULT_MODEL = "mistral-vibe-cli-latest"
 FAKE_AUDIO_BYTES = b"OggS\x00\x02fake-opus-payload"
 DEFAULT_TRANSCRIPT_TEXT = "Hello from voice"
+DEFAULT_WEB_SEARCH_RESPONSE = {
+    "outputs": [
+        {"type": "tool.execution", "name": "web_search"},
+        {
+            "type": "message.output",
+            "content": [
+                {"type": "text", "text": "Synthesized answer"},
+                {"type": "tool_reference", "title": "Example\u202e Title", "url": "https://example.test/article"},
+            ],
+        },
+    ],
+}
+DEFAULT_OCR_RESPONSE = {
+    "model": "mistral-ocr-latest",
+    "pages": [
+        {
+            "index": 0,
+            "markdown": "# Sample PDF\n\nExtracted text.",
+            "images": [],
+            "dimensions": {"dpi": 200, "height": 2200, "width": 1700},
+            "header": "Header 1",
+            "footer": "Footer 1",
+        },
+    ],
+    "usage_info": {"pages_processed": 1, "doc_size_bytes": 42},
+}
+DEFAULT_SUBSCRIPTION_RESPONSE = {"plan_name": "Pro", "vibe_payg_enabled": False}
+DEFAULT_BUDGET_RESPONSE = {
+    "vibe_budget": {
+        "usage_percentage": 42.5,
+        "included": True,
+        "reset_at": "2027-01-01T00:00:00Z",
+        "payg_enabled": False,
+        "windows": [
+            {"name": "week", "usage_percentage": 18.0, "resets_at": "2026-12-28T00:00:00Z"},
+        ],
+    },
+}
 USAGE = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
 STREAM_PARTS = ("Hel", "lo ", "world")
 REASONING_TEXT = "Plan "
@@ -123,7 +165,8 @@ class FakeMistral:
     """A running fake server; call stop() when done (tests register it with addCleanup)."""
 
     def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None,
-                 usage=None, audio_bytes=None, transcript_text=None):
+                 usage=None, audio_bytes=None, transcript_text=None, web_search_response=None, ocr_response=None,
+                 subscription_response=None, budget_response=None, budget_status=None):
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
         if sign_in not in (None, *SIGN_IN_OUTCOMES):
@@ -137,10 +180,20 @@ class FakeMistral:
         self.usage = usage
         self.audio_bytes = FAKE_AUDIO_BYTES if audio_bytes is None else audio_bytes
         self.transcript_text = DEFAULT_TRANSCRIPT_TEXT if transcript_text is None else transcript_text
+        self.web_search_response = (
+            DEFAULT_WEB_SEARCH_RESPONSE if web_search_response is None else web_search_response
+        )
+        self.ocr_response = DEFAULT_OCR_RESPONSE if ocr_response is None else ocr_response
+        self.subscription_response = (
+            DEFAULT_SUBSCRIPTION_RESPONSE if subscription_response is None else subscription_response
+        )
+        self.budget_response = DEFAULT_BUDGET_RESPONSE if budget_response is None else budget_response
+        self.budget_status = budget_status
         self.sign_in_polls = 0
         self.requests = []
         self.completions = 0
         self.audio_calls = 0
+        self.extras_calls = 0
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.server = ThreadingHTTPServer(BIND, make_handler(self))
@@ -188,6 +241,11 @@ class FakeMistral:
             self.audio_calls += 1
             return self.audio_calls
 
+    def next_extras_call(self):
+        with self.lock:
+            self.extras_calls += 1
+            return self.extras_calls
+
     def snapshot(self):
         """A copy of the requests recorded so far."""
         with self.lock:
@@ -204,6 +262,19 @@ class FakeMistral:
     def transcription_posts(self):
         return [entry for entry in self.snapshot()
                 if entry["method"] == "POST" and entry["path"] == TRANSCRIPTIONS_PATH]
+
+    def conversations_posts(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "POST" and entry["path"] == CONVERSATIONS_PATH]
+
+    def ocr_posts(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "POST" and entry["path"] == OCR_PATH]
+
+    def billing_gets(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "GET"
+                and entry["path"].split("?", 1)[0] in (BILLING_SUBSCRIPTION_PATH, BILLING_BUDGET_PATH)]
 
     def sign_in_start(self):
         """The body of POST /vibe/sign-in: attempt p1, its URLs on this fake, an expiry 10 minutes from now."""
@@ -226,10 +297,38 @@ def make_handler(fake):
         def log_message(self, format, *args):
             pass
 
+        def maybe_fail_extras(self, number):
+            if fake.scenario == "http_error" and (fake.error_times is None or number <= fake.error_times):
+                self.send_json(fake.error_status, fake.error_body)
+                return True
+            if fake.scenario == "429_always" or (fake.scenario == "429_once" and number == 1):
+                self.send_json(429, RATE_LIMIT_BODY)
+                return True
+            if fake.scenario == "drop":
+                self.drop(False, DEFAULT_MODEL)
+                return True
+            return False
+
         def do_GET(self):
+            path = self.path.split("?", 1)[0]
             fake.record("GET", self.path, self.headers, b"")
-            if fake.sign_in is not None and self.path == SIGN_IN_STATUS_PATH:
+            if fake.sign_in is not None and path == SIGN_IN_STATUS_PATH:
                 self.send_sign_in_status()
+                return
+            if path == BILLING_SUBSCRIPTION_PATH:
+                number = fake.next_extras_call()
+                if self.maybe_fail_extras(number):
+                    return
+                self.send_json(200, fake.subscription_response)
+                return
+            if path == BILLING_BUDGET_PATH:
+                number = fake.next_extras_call()
+                if self.maybe_fail_extras(number):
+                    return
+                if fake.budget_status is not None:
+                    self.send_json(fake.budget_status, {"detail": "Forbidden"})
+                    return
+                self.send_json(200, fake.budget_response)
                 return
             self.send_json(404, NOT_FOUND_BODY)
 
@@ -241,6 +340,16 @@ def make_handler(fake):
                 return
             if fake.sign_in is not None and self.path == SIGN_IN_EXCHANGE_PATH:
                 self.send_json(200, {"api_key": fake.sign_in_key})
+                return
+            if self.path == CONVERSATIONS_PATH:
+                number = fake.next_extras_call()
+                if not self.maybe_fail_extras(number):
+                    self.send_json(200, fake.web_search_response)
+                return
+            if self.path == OCR_PATH:
+                number = fake.next_extras_call()
+                if not self.maybe_fail_extras(number):
+                    self.send_json(200, fake.ocr_response)
                 return
             if self.path == SPEECH_PATH:
                 number = fake.next_audio_call()
