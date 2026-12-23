@@ -1,0 +1,22 @@
+name: mistral-acp-extras
+kind: standalone
+version: "1.3.0"
+description: Local Mistral Vibe ACP extras (web search, OCR, and Vibe status/quota) using Vibe's own sign-in.
+requires_hermes: ">=1.0.0"
+provides_web_providers:
+  - mistral-acp
+provides_tools:
+  - mistral_ocr
+config_schema:
+  enable_web_search:
+    type: boolean
+    default: true
+    description: Register the mistral-acp web search provider.
+  enable_ocr:
+    type: boolean
+    default: true
+    description: Register the mistral_ocr document and image OCR tool.
+  enable_status:
+    type: boolean
+    default: true
+    description: Register the /vibe-status slash command and hermes vibe-status CLI command.
