@@ -158,7 +158,7 @@ def main():
     os.environ["VIBE_TEST_DISABLE_KEYRING"] = "1"
     from vibe.acp.entrypoint import main as vibe_main
 
-    # Vibe 3.2.7 keeps a model choice to the session: no setter is patched in either mode.
+    # Vibe 3.2.8 keeps a model choice to the session: no setter is patched in either mode.
     if hermes_native and not any(flag in sys.argv[1:] for flag in INFO_FLAGS):
         from vibe.acp.agent import VibeAcpAgent
 

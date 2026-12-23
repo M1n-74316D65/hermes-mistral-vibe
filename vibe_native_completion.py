@@ -63,13 +63,22 @@ _OCR_MIME_DEFAULT_NAMES = {
 }
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
 _WS_OR_CTRL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_NUMERIC_IPV4_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)\Z")
 # r13b B10: the reasoning word Hermes sends -> the per-call route copy's request_thinking. Every value is a word
-# Vibe 3.2.7 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
+# Vibe 3.2.8 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
 REQUEST_THINKING = {"none": "lowest", "minimal": "low", "low": "low", "medium": "medium", "high": "high",
                     "xhigh": "xhigh", "max": "max"}
 
 # session id -> UnifiedHarnessBackendAdapter, filled by the __init__ wrapper install() adds (hook F).
 _ADAPTERS = WeakValueDictionary()
+
+
+def _is_numeric_host_literal(host):
+    """Return True for decimal/octal/hex IPv4 host literals (1 to 4 numeric labels)."""
+    if not isinstance(host, str):
+        return False
+    labels = host.rstrip(".").split(".")
+    return 1 <= len(labels) <= 4 and all(_NUMERIC_IPV4_LABEL_RE.fullmatch(label) for label in labels)
 
 
 def file_result_for_model(raw):
@@ -119,11 +128,12 @@ def parse_image_url(part):
         mime = "image/jpeg"
     if mime not in ALLOWED_IMAGE_MIMES:
         raise ValueError("Unsupported image media type")
-    cleaned = match.group(2).translate(_ASCII_WS)
+    raw_b64 = match.group(2)
+    if len(raw_b64) > MAX_IMAGE_B64_BYTES:
+        raise ValueError("Image data exceeds maximum size")
+    cleaned = raw_b64.translate(_ASCII_WS)
     if not cleaned:
         raise ValueError("Empty image data")
-    if len(cleaned) > MAX_IMAGE_B64_BYTES:
-        raise ValueError("Image data exceeds maximum size")
     try:
         base64.b64decode(cleaned, validate=True)
     except (binascii.Error, ValueError):
@@ -298,14 +308,14 @@ def _validate_optional_audio_id(value, label):
     return value
 
 
-def _validate_audio_timeout(value):
+def _validate_audio_timeout(value, label="audio"):
     """Return bounded finite timeout float in [1, 3600], defaulting to 120.0."""
     if value is None:
         return DEFAULT_AUDIO_TIMEOUT
     if (isinstance(value, (int, float)) and not isinstance(value, bool)
             and 1 <= value <= 3600 and math.isfinite(value)):
         return float(value)
-    raise ValueError("Invalid audio timeout")
+    raise ValueError(f"Invalid {label} timeout")
 
 
 def validate_tts_params(params):
@@ -345,11 +355,11 @@ def validate_stt_params(params):
     raw_b64 = params.get("audioBase64")
     if not isinstance(raw_b64, str):
         raise ValueError("Invalid STT audio data")
+    if len(raw_b64) > MAX_STT_AUDIO_B64_BYTES:
+        raise ValueError("STT audio data exceeds maximum size")
     cleaned = raw_b64.translate(_ASCII_WS)
     if not cleaned:
         raise ValueError("Empty STT audio data")
-    if len(cleaned) > MAX_STT_AUDIO_B64_BYTES:
-        raise ValueError("STT audio data exceeds maximum size")
     try:
         audio_bytes = base64.b64decode(cleaned, validate=True)
     except (binascii.Error, ValueError):
@@ -462,7 +472,7 @@ def validate_web_search_params(params):
         "query": stripped,
         "limit": limit,
         "model": _validate_optional_audio_id(params.get("model"), "web search model"),
-        "timeout": _validate_audio_timeout(params.get("timeout")),
+        "timeout": _validate_audio_timeout(params.get("timeout"), label="web search"),
     }
 
 
@@ -496,6 +506,8 @@ def _validate_ocr_url(raw_url):
     try:
         addr = ipaddress.ip_address(hostname)
     except ValueError:
+        if _is_numeric_host_literal(host_cmp):
+            raise ValueError("OCR document URL host is not allowed") from None
         addr = None
     if addr is not None:
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
@@ -620,7 +632,7 @@ def validate_ocr_params(params):
         "extract_header": extract_header,
         "extract_footer": extract_footer,
         "model": _validate_optional_audio_id(params.get("model"), "OCR model"),
-        "timeout": _validate_audio_timeout(params.get("timeout")),
+        "timeout": _validate_audio_timeout(params.get("timeout"), label="OCR"),
     }
 
 
@@ -673,7 +685,7 @@ def strip_asr_prefix(text):
 
 
 def install(agent_class):
-    """Hook F: Hermes' completions run on the session's own Vibe 3.2.7 unified runtime."""
+    """Hook F: Hermes' completions run on the session's own Vibe 3.2.8 unified runtime."""
     import dataclasses
     import functools
     from types import SimpleNamespace
@@ -791,9 +803,9 @@ def install(agent_class):
                 name = choice["function"]["name"]
                 if not any(row.function.name == name for row in tool_rows):
                     raise ValueError("Requested tool was not supplied")
-                raise ValueError("Mistral Vibe 3.2.7 cannot force a tool choice")
+                raise ValueError("Mistral Vibe 3.2.8 cannot force a tool choice")
             if choice in ("required", "any"):
-                raise ValueError("Mistral Vibe 3.2.7 cannot force a tool choice")
+                raise ValueError("Mistral Vibe 3.2.8 cannot force a tool choice")
             if choice not in (None, "auto", "none"):
                 raise ValueError("Unsupported tool choice")
             messages = []
@@ -1253,13 +1265,6 @@ def install(agent_class):
                 {"details": "Mistral API error",
                  "backend": {"status": 401, "message": "Mistral API error (HTTP 401)",
                              "type": None, "code": None}}) from None
-        except MistralError as exc:
-            status = getattr(exc, "status_code", None)
-            if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
-                raise
-            raise RequestError.internal_error(
-                {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
-            ) from exc
 
     async def synthesize_speech(agent, params):
         try:

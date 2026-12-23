@@ -17,7 +17,7 @@ _LISTED_MODEL = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 
 # Context windows Hermes may use, for the seven models of the real account's catalog of 2026-12-21. Each
 # value is the smaller of the model's max_context_length in that catalog and 400,000, the compaction
-# threshold Vibe 3.2.7 reported for its own conversations on that account (the built-in default's
+# threshold Vibe 3.2.8 reported for its own conversations on that account (the built-in default's
 # auto_compact_threshold, vibe/core/config/vibe_schema.py:272). The native mode does not run Vibe's loop
 # and Vibe bounds neither number on this transport, so the smaller is declared. Any other model stays
 # undeclared: get_model_context_length answers None and Hermes keeps its own fallback and warning.
@@ -25,7 +25,7 @@ CONTEXT_LENGTHS = {'mistral-large-4-0': 400_000, 'mistral-5-0-flash': 400_000, '
                    'mistral-medium-latest': 262_144, 'zai-glm-5-3': 400_000, 'zai-glm-5-3-flash': 400_000,
                    'deepseek-v4-1-flash-1017': 400_000}
 
-# Vibe 3.2.7's built-in default model (vibe/core/config/vibe_schema.py:259-273), the one model it offers
+# Vibe 3.2.8's built-in default model (vibe/core/config/vibe_schema.py:259-273), the one model it offers
 # without a catalog. A discovery that offers only it says nothing about the account's catalog, so it gives
 # None and Hermes keeps its own list or falls back to this model.
 VIBE_DEFAULT_MODEL = 'mistral-large-4-0'

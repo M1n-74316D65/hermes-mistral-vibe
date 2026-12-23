@@ -714,6 +714,26 @@ sys.stdout.flush()
                 self.assertNotIn(secret_bytes.decode("ascii"), err_text)
                 self.assertNotIn(base64.b64encode(secret_bytes).decode("ascii"), err_text)
 
+            for allowed_url in (
+                "https://s3.eu-west-1.amazonaws.com/a.pdf",
+                "https://93.184.216.34/a.pdf",
+            ):
+                with self.subTest(allowed_url=allowed_url):
+                    extras.call_ocr(document_url=allowed_url)
+                    self.assertEqual(seen[extras.OCR_RPC]["documentUrl"], allowed_url)
+
+            for numeric_url in (
+                "https://2130706433/a.pdf",
+                "https://0x7f000001/a.pdf",
+                "https://0177.0.0.1/a.pdf",
+                "https://127.1/a.pdf",
+                "https://0x7f.1/a.pdf",
+            ):
+                with self.subTest(numeric_url=numeric_url):
+                    with self.assertRaises(ValueError) as ctx:
+                        extras.call_ocr(document_url=numeric_url)
+                    self.assertEqual(str(ctx.exception), "OCR document URL host is not allowed")
+
             with patch.object(extras, "MAX_OCR_DOCUMENT_BYTES", 8):
                 with self.assertRaises(ValueError):
                     extras.call_ocr(document_bytes=secret_bytes, mime_type="application/pdf")
@@ -930,6 +950,8 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
     def test_mistral_ocr_tool_local_pdf_image_magic_bytes_url_and_rejections(self):
         schema = self.plugin.MISTRAL_OCR_SCHEMA
         self.assertEqual(schema["name"], "mistral_ocr")
+        self.assertIn("headers, and footers", schema["description"])
+        self.assertNotIn("equations", schema["description"])
         self.assertIs(schema["parameters"]["additionalProperties"], False)
         self.assertEqual(schema["parameters"]["properties"]["table_format"]["enum"], ["markdown", "html"])
 
@@ -1180,6 +1202,60 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
                 out = self.plugin._handle_vibe_status_slash("quota")
                 self.assertIn("No allowance", out)
 
+            usage_missing_payload = dict(
+                status_payload,
+                budget={
+                    "hasAllowance": True,
+                    "usagePercentage": None,
+                    "resetAt": None,
+                    "paygEnabled": False,
+                    "windows": [],
+                },
+            )
+            allowance_unknown_payload = dict(
+                status_payload,
+                budget={
+                    "hasAllowance": None,
+                    "usagePercentage": None,
+                    "resetAt": None,
+                    "paygEnabled": True,
+                    "windows": [],
+                },
+            )
+            self.assertIn(
+                "- Budget: No usage reported (PAYG: disabled)",
+                self.plugin.format_status_report(usage_missing_payload),
+            )
+            self.assertIn(
+                "- Budget: No allowance reported (PAYG: enabled)",
+                self.plugin.format_status_report(allowance_unknown_payload),
+            )
+
+            ansi_status = dict(
+                status_payload,
+                activeModel="\x1b[31mmodel\u202ename\x1b[0m",
+                subscription={"planName": "Pro\x1b[31m\u202ePlan", "vibePaygEnabled": True},
+                budget={
+                    "hasAllowance": True,
+                    "usagePercentage": 10.0,
+                    "resetAt": "2027-01-01\x1b[0m",
+                    "paygEnabled": True,
+                    "windows": [{"name": "week\u202e1\x1b[31m", "usagePercentage": 5.0, "resetsAt": None}],
+                },
+            )
+            rendered_ansi_status = self.plugin.format_status_report(ansi_status)
+            self.assertNotIn("\x1b", rendered_ansi_status)
+            self.assertNotIn("\u202e", rendered_ansi_status)
+
+            ansi_models = [
+                {"id": "\x1b[31mmistral\u202e-test\x1b[0m", "contextLength": 4096, "supportsImages": False},
+                {"id": "\x1b\u202e   ", "contextLength": 4096, "supportsImages": False},
+            ]
+            rendered_ansi_models = self.plugin.format_models_report(ansi_models)
+            self.assertNotIn("\x1b", rendered_ansi_models)
+            self.assertNotIn("\u202e", rendered_ansi_models)
+            self.assertEqual(len(self.plugin._sanitize_models_payload(ansi_models)), 1)
+
             # Models
             with patch.object(self.extras, "call_models", return_value=models_payload):
                 out = self.plugin._handle_vibe_status_slash("models")
@@ -1312,6 +1388,7 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
         self.assertEqual(tool_kw["name"], "mistral_ocr")
         self.assertEqual(tool_kw["toolset"], "mistral_ocr")
         self.assertIs(tool_kw["schema"], self.plugin.MISTRAL_OCR_SCHEMA)
+        self.assertEqual(tool_kw["description"], self.plugin.MISTRAL_OCR_SCHEMA["description"])
         self.assertIs(tool_kw["handler"], self.plugin._handle_mistral_ocr)
         self.assertIs(tool_kw["check_fn"], self.plugin._is_available)
         self.assertEqual(tool_kw["requires_env"], [])

@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import unicodedata
 from urllib.parse import urlsplit
 
 from agent.web_search_provider import WebSearchProvider
@@ -77,7 +78,7 @@ _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 MISTRAL_OCR_SCHEMA = {
     "name": "mistral_ocr",
     "description": (
-        "Extract clean Markdown, tables, headers, and equations from PDFs and images "
+        "Extract clean Markdown, tables, headers, and footers from PDFs and images "
         "using Mistral OCR via the local Vibe session."
     ),
     "parameters": {
@@ -297,7 +298,8 @@ def _finite_number(value):
 def _single_line(value):
     if not isinstance(value, str):
         return None
-    cleaned = " ".join(value.split())
+    cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in value)
+    cleaned = " ".join(cleaned.split())
     return cleaned if cleaned else None
 
 
@@ -414,7 +416,8 @@ def format_status_report(payload):
                 lines.append(f"- Budget: {pct:.1f}% used{suffix}")
             else:
                 suffix = f" (PAYG: {budget_payg})" if budget_payg is not None else ""
-                lines.append(f"- Budget: No allowance reported{suffix}")
+                label = "No usage reported" if budget.get("hasAllowance") is True else "No allowance reported"
+                lines.append(f"- Budget: {label}{suffix}")
 
             for item in budget.get("windows") or []:
                 window_name = item.get("name") or "window"
@@ -433,8 +436,8 @@ def _sanitize_models_payload(models):
     for entry in models:
         if not isinstance(entry, dict):
             continue
-        model_id = entry.get("id")
-        if not isinstance(model_id, str) or not model_id:
+        model_id = _single_line(entry.get("id"))
+        if not model_id:
             continue
         ctx = entry.get("contextLength")
         cleaned.append({
@@ -554,7 +557,7 @@ def register(ctx):
             requires_env=[],
             is_async=False,
             description=(
-                "Extract clean Markdown, tables, headers, and equations from PDFs and images "
+                "Extract clean Markdown, tables, headers, and footers from PDFs and images "
                 "using Mistral OCR via the local Vibe session."
             ),
             emoji="📄",

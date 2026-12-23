@@ -292,6 +292,12 @@ class VibeAudioTest(unittest.TestCase):
                     VNC.validate_stt_params(case)
                 self.assertNotIn(SECRET_B64, str(ctx.exception))
 
+    def test_validate_stt_params_checks_raw_b64_length_before_stripping_whitespace(self):
+        padded = (" " * (VNC.MAX_STT_AUDIO_B64_BYTES + 1)) + "QQ=="
+        with self.assertRaises(ValueError) as ctx:
+            VNC.validate_stt_params({"audioBase64": padded})
+        self.assertEqual(str(ctx.exception), "STT audio data exceeds maximum size")
+
     def test_audio_server_url_prefers_custom_speech_base_else_strips_v1(self):
         cfg = SimpleNamespace(base_url="http://127.0.0.1:8080/v1")
         custom_sess = make_session(speech_api_base="https://speech.example.test/")

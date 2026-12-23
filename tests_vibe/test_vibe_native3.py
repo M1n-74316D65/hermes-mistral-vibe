@@ -36,7 +36,7 @@ CONV_2 = "a" * 64
 METHOD = "hermes/v1/complete"
 STEP1_TEXT = "Hermes native completion requires Vibe's unified session runtime"
 PROMPT_TEXT = "The Vibe agent loop is disabled: Hermes owns the tool loop"
-FORCE_TEXT = "Mistral Vibe 3.2.7 cannot force a tool choice"
+FORCE_TEXT = "Mistral Vibe 3.2.8 cannot force a tool choice"
 AUTH_DETAILS = "Mistral Vibe sign-in required"
 API_DETAILS = "Mistral API error"
 NETWORK_DETAILS = "Network error"
@@ -1207,6 +1207,13 @@ class VibeNative3Test(unittest.TestCase):
                 {"id": "m-none", "contextLength": None, "supportsImages": False},
             ]
         })
+
+    def test_parse_image_url_checks_raw_b64_length_before_stripping_whitespace(self):
+        padded = (" " * (VNC.MAX_IMAGE_B64_BYTES + 1)) + "iVBORw0KGgo="
+        part = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{padded}"}}
+        with self.assertRaises(ValueError) as ctx:
+            VNC.parse_image_url(part)
+        self.assertEqual(str(ctx.exception), "Image data exceeds maximum size")
 
 
 if __name__ == "__main__":

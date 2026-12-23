@@ -429,6 +429,34 @@ class VibeExtrasTest(unittest.TestCase):
                 for secret in (SECRET_URL, SECRET_B64, SECRET_NAME):
                     self.assertNotIn(secret, msg)
 
+        with self.assertRaises(ValueError) as ctx:
+            VNC.validate_web_search_params({"query": "ok", "timeout": 0})
+        self.assertEqual(str(ctx.exception), "Invalid web search timeout")
+
+        with self.assertRaises(ValueError) as ctx:
+            VNC.validate_ocr_params({"documentUrl": "https://example.test/doc.pdf", "timeout": False})
+        self.assertEqual(str(ctx.exception), "Invalid OCR timeout")
+
+        for allowed_url in (
+            "https://s3.eu-west-1.amazonaws.com/a.pdf",
+            "https://93.184.216.34/a.pdf",
+        ):
+            with self.subTest(allowed_url=allowed_url):
+                res = VNC.validate_ocr_params({"documentUrl": allowed_url})
+                self.assertEqual(res["document_url"], allowed_url)
+
+        for numeric_url in (
+            "https://2130706433/a.pdf",
+            "https://0x7f000001/a.pdf",
+            "https://0177.0.0.1/a.pdf",
+            "https://127.1/a.pdf",
+            "https://0x7f.1/a.pdf",
+        ):
+            with self.subTest(numeric_url=numeric_url):
+                with self.assertRaises(ValueError) as ctx:
+                    VNC.validate_ocr_params({"documentUrl": numeric_url})
+                self.assertEqual(str(ctx.exception), "OCR document URL host is not allowed")
+
     def test_validate_status_params_defaults_and_bounds(self):
         self.assertEqual(VNC.validate_status_params({}), {"include_billing": True, "timeout": 15.0})
         self.assertEqual(

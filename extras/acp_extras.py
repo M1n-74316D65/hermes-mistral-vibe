@@ -50,6 +50,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}\Z")
 _FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
 _OCR_PAGES_STR_RE = re.compile(r"^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\Z")
 _WS_OR_CTRL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_NUMERIC_IPV4_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)\Z")
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
 _TIMEOUT_NAMES = ("total", "firstToken", "idle")
 _OCR_MIME_DEFAULT_NAMES = {
@@ -206,6 +207,14 @@ def _validate_timeout(timeout, *, minimum=1, maximum=3600, label="extras"):
     raise ValueError(f"Invalid {label} timeout")
 
 
+def _is_numeric_host_literal(host):
+    """Return True for decimal/octal/hex IPv4 host literals (1 to 4 numeric labels)."""
+    if not isinstance(host, str):
+        return False
+    labels = host.rstrip(".").split(".")
+    return 1 <= len(labels) <= 4 and all(_NUMERIC_IPV4_LABEL_RE.fullmatch(label) for label in labels)
+
+
 def _validate_ocr_url(raw_url):
     """Validate a public https:// document URL without echoing it in errors."""
     if not isinstance(raw_url, str):
@@ -236,6 +245,8 @@ def _validate_ocr_url(raw_url):
     try:
         addr = ipaddress.ip_address(hostname)
     except ValueError:
+        if _is_numeric_host_literal(host_cmp):
+            raise ValueError("OCR document URL host is not allowed") from None
         addr = None
     if addr is not None:
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
