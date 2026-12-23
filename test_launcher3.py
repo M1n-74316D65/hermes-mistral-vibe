@@ -474,9 +474,9 @@ class Launcher3Test(SignInCase):
         self.assertIn("      - name: Vibe venv (hashed Vibe 3.2.8)\n", workflow)
         self.assertIn("      - name: Contract tests (real Vibe 3.2.8, local fake Mistral server)\n", workflow)
         self.assertNotIn("2.24.5", workflow)
-        # e52a1b5's bytes with only the two step names changed (N14); __init__.py changed again in r12.
+        # Updated after 737fb07 added the sharded contract job and Validate plugins gate.
         expected = {
-            ".github/workflows/ci.yml": "b92b13cccf5c309db9d4058a9c7e7a2d690d117f56231acc80cf74e74ffff753",
+            ".github/workflows/ci.yml": "96553995150f2e2cd4e98cb8f74a04c45d43beb894a3b2c01c4011a533b9e012",
         }
         self.assertEqual(len(expected), 1)
         for rel, digest in expected.items():
