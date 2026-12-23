@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import re
 import runpy
-import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -130,15 +130,20 @@ def _send(child, request_id, method, params):
         child.stdin.flush()
 
 
+def _wait_fd(fd, events, timeout):
+    if timeout <= 0:
+        return False
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, events)
+        return bool(selector.select(timeout))
+
+
 def _messages(fd, deadline):
     """JSON objects read from fd, one per line; other lines are skipped. TimeoutError at the deadline or EOF."""
     buffer = b""
     while True:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("no answer")
-        ready, _, _ = select.select([fd], [], [], remaining)
-        if not ready:
+        if not _wait_fd(fd, selectors.EVENT_READ, remaining):
             raise TimeoutError("no answer")
         chunk = os.read(fd, 65536)
         if not chunk:

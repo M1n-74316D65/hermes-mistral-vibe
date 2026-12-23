@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
-from select import select
+import selectors
 import signal
 import subprocess
 import tempfile
@@ -66,6 +66,14 @@ _NOT_STARTED_MESSAGE = (
 _LOCAL_PROFILE_MESSAGE = "Mistral Vibe extras are available only in the local launch profile"
 
 log = logging.getLogger("agent.vibe_acp.extras")
+
+
+def _wait_fd(fd, events, timeout):
+    if timeout <= 0:
+        return False
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, events)
+        return bool(selector.select(timeout))
 
 
 class ExtrasNotStarted(RuntimeError):
@@ -335,7 +343,7 @@ class ExtrasWorker:
         payload = memoryview((json.dumps(data) + "\n").encode("utf-8"))
         while payload:
             remaining = deadline - monotonic()
-            if remaining <= 0 or not select([], [self.fd], [], remaining)[1]:
+            if not _wait_fd(self.fd, selectors.EVENT_WRITE, remaining):
                 raise TimeoutError("Timed out writing to Vibe ACP extras worker")
             try:
                 sent = os.write(self.fd, payload)
@@ -883,11 +891,7 @@ def run_doctor(*, timeout=DEFAULT_DOCTOR_TIMEOUT):
         os.set_blocking(fd, False)
         while True:
             remaining = deadline - monotonic()
-            if remaining <= 0:
-                _kill_doctor()
-                return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
-            readable, _, _ = select([fd], [], [], remaining)
-            if not readable:
+            if not _wait_fd(fd, selectors.EVENT_READ, remaining):
                 _kill_doctor()
                 return 124, f"Mistral Vibe doctor timed out after {bounded_timeout:g}s."
             try:

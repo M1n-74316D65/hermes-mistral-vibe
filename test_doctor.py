@@ -1,13 +1,17 @@
 import ast
 from importlib.metadata import PackageNotFoundError
 import importlib.util
+import os
+import select
+import selectors
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent
 LAUNCHER = ROOT / "vibe-acp-local"
@@ -322,6 +326,27 @@ class DoctorFilesTest(unittest.TestCase):
         self.assertTrue(names)
         for name in names:
             self.assertIn(name.split(".")[0], sys.stdlib_module_names)
+
+    def test_no_select_import_and_wait_fd_uses_default_selector(self):
+        tree = ast.parse((ROOT / "doctor.py").read_text(encoding="utf-8"))
+        names = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.extend(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.append(node.module.split(".")[0])
+        self.assertNotIn("select", names)
+        self.assertIn("selectors", names)
+        doctor = load_doctor()
+        rfd, wfd = os.pipe()
+        self.addCleanup(os.close, rfd)
+        self.addCleanup(os.close, wfd)
+        os.write(wfd, b'{"id": 1, "result": {"ok": true}}\n')
+        with patch.object(select, "select", side_effect=ValueError("fd out of range")):
+            self.assertFalse(doctor._wait_fd(rfd, selectors.EVENT_READ, 0))
+            self.assertTrue(doctor._wait_fd(rfd, selectors.EVENT_READ, 1.0))
+            msg = next(doctor._messages(rfd, time.monotonic() + 2.0))
+        self.assertEqual(msg, {"id": 1, "result": {"ok": True}})
 
     def test_readme_diagnose_and_install(self):
         lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()

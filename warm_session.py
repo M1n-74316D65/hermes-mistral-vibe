@@ -7,7 +7,7 @@ import json
 import logging
 import os
 from queue import Empty, Queue
-from select import select
+import selectors
 from threading import BoundedSemaphore, Lock, Thread, Timer
 from time import monotonic
 
@@ -17,6 +17,14 @@ _EOF = object()
 CLOSE_SECONDS = 5.0
 MAX_LEASES = 500
 log = logging.getLogger('agent.vibe_acp')
+
+
+def _wait_fd(fd, events, timeout):
+    if timeout <= 0:
+        return False
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, events)
+        return bool(selector.select(timeout))
 
 
 def log_ready(kind, started):
@@ -58,16 +66,24 @@ class Worker:
     def __init__(self, owner):
         self.owner = owner
         self.proc = owner._spawn()
+        self._errors_started = False
+        self._read_started = False
         self.inbox = Queue()
         self.stderr = deque(maxlen=16)
         self.ids = count(1)
         self.session = None
         self.idle_timer = None
-        self.fd = self.proc.stdin.fileno()
-        os.set_blocking(self.fd, False)
-        self.errors = Thread(target=self._pump, args=(self.proc.stderr, self.stderr.append), daemon=True)
-        self.errors.start()
-        Thread(target=self._read, daemon=True).start()
+        try:
+            self.fd = self.proc.stdin.fileno()
+            os.set_blocking(self.fd, False)
+            self.errors = Thread(target=self._pump, args=(self.proc.stderr, self.stderr.append), daemon=True)
+            self.errors.start()
+            self._errors_started = True
+            Thread(target=self._read, daemon=True).start()
+            self._read_started = True
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _pump(pipe, sink):
@@ -87,7 +103,14 @@ class Worker:
 
     def close(self):
         self.owner._release_process(self.proc)
-        self.proc.stdin.close()
+        with suppress(Exception):
+            self.proc.stdin.close()
+        if not getattr(self, '_errors_started', False):
+            with suppress(Exception):
+                self.proc.stderr.close()
+        if not getattr(self, '_read_started', True):
+            with suppress(Exception):
+                self.proc.stdout.close()
 
     def _failed(self):
         self.errors.join(timeout=0.2)
@@ -106,7 +129,7 @@ class Worker:
         payload = memoryview((json.dumps(data) + '\n').encode())
         while payload:
             remaining = deadline - monotonic()
-            if remaining <= 0 or not select([], [self.fd], [], remaining)[1]:
+            if not _wait_fd(self.fd, selectors.EVENT_WRITE, remaining):
                 raise TimeoutError('Timed out writing to Vibe ACP')
             try:
                 sent = os.write(self.fd, payload)
@@ -185,7 +208,7 @@ class Worker:
                             if not (isinstance(meta, dict) and meta.get('hermes_keepalive') is True):
                                 thought_parts.append(text)
                 continue
-            if msg.get('id') == request_id:
+            if type(msg.get('id')) is int and msg.get('id') == request_id:
                 if 'error' in msg:
                     raise self._error(method, msg['error'])
                 return msg.get('result')

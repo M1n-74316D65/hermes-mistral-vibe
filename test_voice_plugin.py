@@ -2,12 +2,18 @@
 import ast
 import base64
 import importlib.util
+from itertools import count
+import json
 import os
 from pathlib import Path
+from queue import Queue
+import select
+import selectors
 import shutil
 import stat
 import sys
 import tempfile
+from time import monotonic
 import types
 import unittest
 from unittest.mock import patch
@@ -439,6 +445,93 @@ class VoicePluginTest(unittest.TestCase):
                             top in sys.stdlib_module_names or top in allowed_hermes_roots,
                             f"{path.name} imports disallowed module {node.module}",
                         )
+
+    def test_audio_no_select_import_and_uses_default_selector(self):
+        src = (VOICE_DIR / "acp_audio.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        imported = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.extend(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.append(node.module.split(".")[0])
+        self.assertNotIn("select", imported)
+        self.assertIn("selectors", imported)
+        rfd, wfd = os.pipe()
+        self.addCleanup(os.close, rfd)
+        self.addCleanup(os.close, wfd)
+        os.set_blocking(wfd, False)
+        worker = self.audio.AudioWorker.__new__(self.audio.AudioWorker)
+        worker.fd = wfd
+        with patch.object(select, "select", side_effect=ValueError("fd out of range")):
+            self.assertFalse(self.audio._wait_fd(wfd, selectors.EVENT_WRITE, 0))
+            self.assertTrue(self.audio._wait_fd(wfd, selectors.EVENT_WRITE, 1.0))
+            worker._write({"ping": True}, monotonic() + 2.0)
+        self.assertEqual(json.loads(os.read(rfd, 1024).decode("utf-8")), {"ping": True})
+
+    def test_audio_worker_closes_proc_if_set_blocking_raises(self):
+        class Pipe:
+            def __init__(self, fd):
+                self._fd = fd
+                self.closed = False
+
+            def fileno(self):
+                return self._fd
+
+            def close(self):
+                self.closed = True
+
+        proc = FakeProc()
+        proc.stdin = Pipe(42)
+        proc.stdout = Pipe(43)
+        proc.stderr = Pipe(44)
+        with patch.object(self.audio.subprocess, "Popen", return_value=proc), \
+                patch.object(self.audio.os, "set_blocking", side_effect=OSError("set_blocking failed")):
+            with self.assertRaises(OSError):
+                self.audio.AudioWorker("/usr/bin/true", cwd=str(self.tmp))
+        self.assertEqual(proc.poll(), -15)
+        self.assertTrue(proc.stdin.closed)
+        self.assertTrue(proc.stdout.closed)
+        self.assertTrue(proc.stderr.closed)
+
+    def test_audio_worker_request_ignores_bool_true_id(self):
+        worker = self.audio.AudioWorker.__new__(self.audio.AudioWorker)
+        worker.ids = count(1)
+        worker._write = lambda data, deadline: None
+        worker.inbox = Queue()
+        worker.inbox.put(json.dumps({"jsonrpc": "2.0", "id": True, "result": {"wrong": True}}))
+        worker.inbox.put(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"right": True}}))
+        self.assertEqual(worker.request("initialize", {}, deadline=monotonic() + 5.0), {"right": True})
+
+    def test_audio_pool_recovery_does_not_double_close_when_create_raises(self):
+        pool = self.audio.AudioPool(limit=1, idle_seconds=300, max_leases=10)
+        self.addCleanup(pool.close)
+
+        class CountingWorker(FakeWorker):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.close_calls = 0
+
+            def close(self):
+                self.close_calls += 1
+                super().close()
+
+        stale = CountingWorker(session_id="s-1")
+        with pool.lease(("h", "l"), lambda: stale, deadline=1e12):
+            pass
+        stale.fail_on = "session/new"
+        stale.fail_exc = RuntimeError("stale boom")
+
+        def failing_create():
+            raise OSError("cannot spawn")
+
+        with self.assertRaises(OSError):
+            with pool.lease(("h", "l"), failing_create, deadline=1e12):
+                pass
+        self.assertEqual(stale.close_calls, 1)
+        fresh = CountingWorker(session_id="s-2")
+        with pool.lease(("h", "l"), lambda: fresh, deadline=1e12) as leased:
+            self.assertIs(leased, fresh)
 
 
 if __name__ == "__main__":

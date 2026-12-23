@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
-from select import select
+import selectors
 import subprocess
 import tempfile
 from threading import BoundedSemaphore, Lock, Thread, Timer
@@ -53,6 +53,14 @@ _NOT_STARTED_MESSAGE = (
 _LOCAL_PROFILE_MESSAGE = "Mistral Vibe audio is available only in the local launch profile"
 
 log = logging.getLogger("agent.vibe_acp.voice")
+
+
+def _wait_fd(fd, events, timeout):
+    if timeout <= 0:
+        return False
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, events)
+        return bool(selector.select(timeout))
 
 
 class AudioNotStarted(RuntimeError):
@@ -191,16 +199,22 @@ class AudioWorker:
             cwd=self.cwd,
             start_new_session=True,
         )
+        self._errors_started = False
         self.inbox = Queue()
         self.stderr = deque(maxlen=16)
         self.ids = count(1)
         self.session = None
         self.idle_timer = None
-        self.fd = self.proc.stdin.fileno()
-        os.set_blocking(self.fd, False)
-        self.errors = Thread(target=self._pump, args=(self.proc.stderr, self.stderr.append), daemon=True)
-        self.errors.start()
-        Thread(target=self._read, daemon=True).start()
+        try:
+            self.fd = self.proc.stdin.fileno()
+            os.set_blocking(self.fd, False)
+            self.errors = Thread(target=self._pump, args=(self.proc.stderr, self.stderr.append), daemon=True)
+            self.errors.start()
+            self._errors_started = True
+            Thread(target=self._read, daemon=True).start()
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _pump(pipe, sink):
@@ -228,6 +242,9 @@ class AudioWorker:
                 self.proc.wait(timeout=2.0)
         with suppress(Exception):
             self.proc.stdout.close()
+        if not getattr(self, "_errors_started", False):
+            with suppress(Exception):
+                self.proc.stderr.close()
 
     def _failed(self):
         self.errors.join(timeout=0.2)
@@ -243,7 +260,7 @@ class AudioWorker:
         payload = memoryview((json.dumps(data) + "\n").encode("utf-8"))
         while payload:
             remaining = deadline - monotonic()
-            if remaining <= 0 or not select([], [self.fd], [], remaining)[1]:
+            if not _wait_fd(self.fd, selectors.EVENT_WRITE, remaining):
                 raise TimeoutError("Timed out writing to Vibe ACP audio worker")
             try:
                 sent = os.write(self.fd, payload)
@@ -314,7 +331,7 @@ class AudioWorker:
                         deadline,
                     )
                 continue
-            if msg.get("id") == request_id:
+            if type(msg.get("id")) is int and msg.get("id") == request_id:
                 if "error" in msg:
                     raise self._error(method, msg["error"])
                 return msg.get("result")
@@ -390,7 +407,9 @@ class AudioPool:
             except (RuntimeError, TimeoutError, OSError) as exc:
                 if not reused or isinstance(exc, AudioNotStarted):
                     raise
-                worker.close()
+                stale = worker
+                worker = None
+                stale.close()
                 worker = create()
                 worker.leases = 1
                 session_id = _open_session(worker)

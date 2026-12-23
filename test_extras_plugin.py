@@ -7,6 +7,8 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import selectors
 import shutil
 import stat
 import sys
@@ -308,6 +310,35 @@ class ExtrasPluginTransportTest(unittest.TestCase):
                         elif isinstance(node, ast.ImportFrom) and node.module:
                             if node.module.split(".")[0] not in sys.stdlib_module_names:
                                 self.assertEqual(node.module, "agent.web_search_provider")
+
+    def test_extras_no_select_import_and_uses_default_selector(self):
+        tree = ast.parse(ACP_EXTRAS_PATH.read_text(encoding="utf-8"), filename=str(ACP_EXTRAS_PATH))
+        imported = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.extend(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.append(node.module.split(".")[0])
+        self.assertNotIn("select", imported)
+        self.assertIn("selectors", imported)
+        extras = _load_acp_extras()
+        rfd, wfd = os.pipe()
+        self.addCleanup(os.close, rfd)
+        self.addCleanup(os.close, wfd)
+        os.set_blocking(wfd, False)
+        worker = extras.ExtrasWorker.__new__(extras.ExtrasWorker)
+        worker.fd = wfd
+        ok_launcher = self._make_py_launcher("ok_doctor", "print('doctor-ok')")
+        with patch.object(select, "select", side_effect=ValueError("fd out of range")):
+            self.assertFalse(extras._wait_fd(wfd, selectors.EVENT_WRITE, 0))
+            self.assertTrue(extras._wait_fd(wfd, selectors.EVENT_WRITE, 1.0))
+            worker._write({"ping": True}, monotonic() + 2.0)
+            self.assertEqual(json.loads(os.read(rfd, 1024).decode("utf-8")), {"ping": True})
+            with patch.object(extras, "pool_home", return_value=str(self.tmp)), \
+                    patch.object(extras, "resolve_launcher", return_value=ok_launcher):
+                code, out = extras.run_doctor(timeout=5)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "doctor-ok")
 
     def test_pool_home_fail_closed_on_foreign_or_unscoped_multiplex(self):
         extras = _load_acp_extras()
