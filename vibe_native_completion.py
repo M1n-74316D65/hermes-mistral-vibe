@@ -264,7 +264,7 @@ def stream_failure(exc, stream_error):
     return _failure(getattr(exc, "status", None), getattr(exc, "body", None))
 
 
-def _failure(status, text):
+def _failure(status, text, *, sanitize=None):
     """{status, message, type, code} from a status and a body text (backend_failure's rules)."""
     if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
         status = None
@@ -282,6 +282,9 @@ def _failure(status, text):
     kind = next((item for item in (body.get("type"), nested.get("type")) if isinstance(item, str)), None)
     code = next((item for item in (body.get("code"), nested.get("code"))
                  if isinstance(item, (str, int)) and not isinstance(item, bool)), None)
+    if sanitize is not None:
+        return {"status": status, "message": sanitize(message), "type": sanitize(kind),
+                "code": None if code is None else sanitize(str(code))}
     return {"status": status, "message": _cut(message), "type": _cut(kind),
             "code": None if code is None else _cut(str(code))}
 
@@ -399,17 +402,22 @@ def _safe_chain(root, *attrs):
     return obj
 
 
-def _sanitize_error_text(value, query=None):
-    """Strip control chars, redact Bearer tokens and echoed query, collapse whitespace, cap at 200 chars."""
+def _normalize_for_redaction(text):
+    cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in text)
+    return " ".join(cleaned.split())
+
+
+def _sanitize_error_text(value, secrets=()):
+    """Strip Cc/Cf, collapse whitespace, redact Bearer tokens and secrets, THEN cap at 200 chars."""
     if not isinstance(value, str):
         return None
-    cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in value)
+    cleaned = _normalize_for_redaction(value)
     cleaned = _BEARER_RE.sub("Bearer [redacted]", cleaned)
-    if isinstance(query, str):
-        stripped_query = query.strip()
-        if len(stripped_query) >= 3:
-            cleaned = re.sub(re.escape(stripped_query), "[query]", cleaned, flags=re.IGNORECASE)
-    cleaned = " ".join(cleaned.split())
+    for secret in secrets:
+        if isinstance(secret, str):
+            norm_secret = _normalize_for_redaction(secret)
+            if len(norm_secret) >= 3:
+                cleaned = re.sub(re.escape(norm_secret), "[redacted]", cleaned, flags=re.IGNORECASE)
     return _cut(cleaned) if cleaned else None
 
 
@@ -462,12 +470,15 @@ def _validate_ocr_url(raw_url):
     """Validate a public https:// document URL without echoing it in errors."""
     if not isinstance(raw_url, str):
         raise ValueError("Invalid OCR document URL")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_url):
+    if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in raw_url):
         raise ValueError("Invalid OCR document URL")
     url = raw_url.strip()
     if not url or len(url) > 2048 or _WS_OR_CTRL_RE.search(url):
         raise ValueError("Invalid OCR document URL")
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise ValueError("Invalid OCR document URL") from None
     if parsed.scheme.lower() != "https":
         raise ValueError("OCR document URL must use https")
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
@@ -489,7 +500,7 @@ def _validate_ocr_url(raw_url):
     if addr is not None:
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
-        if (addr.is_loopback or addr.is_private or addr.is_link_local
+        if (not addr.is_global or addr.is_loopback or addr.is_private or addr.is_link_local
                 or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
             raise ValueError("OCR document URL host is not allowed")
     return url
@@ -1091,7 +1102,10 @@ def install(agent_class):
             raise InvalidRequestError(backend_error)
         return session, config
 
-    async def _run_mistral_sdk(agent, params, timeout, call_fn, *, server_url_fn, backend_error, timeout_label):
+    async def _run_mistral_sdk(
+        agent, params, timeout, call_fn, *, server_url_fn, backend_error, timeout_label,
+        sanitize_secrets=None, static_401=False,
+    ):
         session, config = _resolve_adapter_config(agent, params, backend_error=backend_error)
         server_url = server_url_fn(config, session)
         no_retry = RetryConfig(
@@ -1160,8 +1174,22 @@ def install(agent_class):
             status = getattr(exc, "status_code", None)
             if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
                 raise
+            if static_401 and status == 401:
+                backend = {
+                    "status": 401,
+                    "message": "Mistral API error (HTTP 401)",
+                    "type": None,
+                    "code": None,
+                }
+            elif sanitize_secrets is not None:
+                backend = _failure(
+                    status, getattr(exc, "body", None),
+                    sanitize=lambda v: _sanitize_error_text(v, sanitize_secrets),
+                )
+            else:
+                backend = backend_failure(exc, MistralError)
             raise RequestError.internal_error(
-                {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
+                {"details": "Mistral API error", "backend": backend}
             ) from exc
 
     async def _run_mistral_http(
@@ -1350,10 +1378,10 @@ def install(agent_class):
                 raise _Unauthorized401()
             if not (200 <= status < 300):
                 raw_text = getattr(response, "text", None)
-                info = _failure(status, raw_text if isinstance(raw_text, str) else "")
-                info["message"] = _sanitize_error_text(info["message"], req["query"])
-                info["type"] = _sanitize_error_text(info["type"], req["query"])
-                info["code"] = _sanitize_error_text(info["code"], req["query"])
+                info = _failure(
+                    status, raw_text if isinstance(raw_text, str) else "",
+                    sanitize=lambda v: _sanitize_error_text(v, (req["query"],)),
+                )
                 raise RequestError.internal_error({"details": "Mistral API error", "backend": info})
             try:
                 body = response.json()
@@ -1451,11 +1479,14 @@ def install(agent_class):
                 "pagesProcessed": pp if isinstance(pp, int) and not isinstance(pp, bool) else None,
             }
 
+        ocr_secrets = tuple(s for s in (req["document_url"], req["file_name"]) if s)
         return await _run_mistral_sdk(
             agent, params, req["timeout"], call_ocr,
             server_url_fn=lambda cfg, sess: platform_server_url(cfg),
             backend_error="Hermes OCR requires Vibe's Mistral backend",
             timeout_label="OCR",
+            sanitize_secrets=ocr_secrets,
+            static_401=True,
         )
 
     async def vibe_status_rpc(agent, params):
@@ -1502,7 +1533,15 @@ def install(agent_class):
 
         if not req["include_billing"] or backend_str != "mistral":
             credentials = _attr(config, "credentials")
-            credential = await _attr(credentials, "resolve")()
+            try:
+                async with _timeout(req["timeout"]) as watchdog:
+                    credential = await _attr(credentials, "resolve")()
+            except TimeoutError as exc:
+                if not watchdog.expired():
+                    raise
+                error = InvalidRequestError(f"Mistral Vibe sent no status response for {req['timeout']:g} seconds")
+                error.data = {"timeout": "total", "seconds": req["timeout"]}
+                raise error from exc
             if isinstance(credential, ProviderAuthRequired):
                 return signed_out(getattr(credential, "reason", None))
             return {
@@ -1553,20 +1592,24 @@ def install(agent_class):
                     budget_res = BudgetResult.model_validate(bud_body)
                     det = budget_res.vibe_budget
                     if det is not None:
-                        budget = {
-                            "hasAllowance": det.has_allowance,
-                            "usagePercentage": float(det.usage_percentage),
-                            "resetAt": det.reset_at,
-                            "paygEnabled": det.payg_enabled,
-                            "windows": [
-                                {
-                                    "name": w.name,
-                                    "usagePercentage": float(w.usage_percentage),
-                                    "resetsAt": w.resets_at,
-                                }
-                                for w in det.windows
-                            ],
-                        }
+                        pct = float(det.usage_percentage)
+                        if math.isfinite(pct):
+                            windows = []
+                            for w in det.windows:
+                                wpct = float(w.usage_percentage)
+                                if math.isfinite(wpct):
+                                    windows.append({
+                                        "name": w.name,
+                                        "usagePercentage": wpct,
+                                        "resetsAt": w.resets_at,
+                                    })
+                            budget = {
+                                "hasAllowance": det.has_allowance,
+                                "usagePercentage": pct,
+                                "resetAt": det.reset_at,
+                                "paygEnabled": det.payg_enabled,
+                                "windows": windows,
+                            }
                 except pydantic.ValidationError:
                     budget = None
 

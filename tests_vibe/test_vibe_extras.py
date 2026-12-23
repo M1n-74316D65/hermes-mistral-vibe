@@ -392,6 +392,7 @@ class VibeExtrasTest(unittest.TestCase):
             {"documentUrl": "https://10.0.0.5/doc.pdf"},
             {"documentUrl": "https://172.16.0.1/doc.pdf"},
             {"documentUrl": "https://192.168.1.1/doc.pdf"},
+            {"documentUrl": "https://100.64.0.1/doc.pdf"},
             {"documentUrl": "https://169.254.169.254/latest/meta-data"},
             {"documentUrl": "https://0.0.0.0/doc.pdf"},
             {"documentUrl": "https://224.0.0.1/doc.pdf"},
@@ -399,8 +400,10 @@ class VibeExtrasTest(unittest.TestCase):
             {"documentUrl": "https://[::ffff:127.0.0.1]/doc.pdf"},
             {"documentUrl": "https://[::ffff:10.0.0.1]/doc.pdf"},
             {"documentUrl": "https://[fe80::1]/doc.pdf"},
+            {"documentUrl": "https://[bad/doc.pdf"},
             {"documentUrl": "https://example.test/has space.pdf"},
             {"documentUrl": f"{SECRET_URL}\n"},
+            {"documentUrl": f"{SECRET_URL}\x85"},
             {"documentUrl": "https://example.test/doc.pdf", "isImage": "yes"},
             {"documentUrl": "https://example.test/doc.pdf", "pages": ""},
             {"documentUrl": "https://example.test/doc.pdf", "pages": "0,abc"},
@@ -621,6 +624,28 @@ class VibeExtrasTest(unittest.TestCase):
         self.assertNotIn(SECRET_QUERY, rendered)
         self.assertNotIn(SECRET_HEADER, rendered)
 
+        # Query spanning the 200-char truncation boundary and multi-space/control-normalized echo.
+        spaced_query = "KEYMARK secret web query"
+        async def post_boundary(url, **kwargs):
+            return make_http_response(400, {
+                "message": ("p" * 190) + "KEYMARK  secret\tweb\nquery tail",
+                "type": ("t" * 190) + spaced_query,
+                "code": ("c" * 190) + spaced_query,
+            })
+
+        agent_boundary = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            http_cls=FakeHttpClient([], post_fn=post_boundary),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_boundary.ext_method(VNC.WEB_SEARCH_METHOD, {
+                "sessionId": session.id, "query": spaced_query,
+            }))
+        backend = ctx.exception.data["backend"]
+        for field in ("message", "type", "code"):
+            self.assertNotIn("KEYMARK", backend[field])
+            self.assertLessEqual(len(backend[field]), 200)
+
         # ProviderAuthRequired, TransportError, watchdog timeout, unexpected exception.
         auth_req = ProviderAuthRequired(reason="missing_token", provider="mistral", message="sign in")
         agent_auth = self._make_patched_agent(
@@ -839,11 +864,75 @@ class VibeExtrasTest(unittest.TestCase):
                 "documentUrl": "https://docs.example.test/a.pdf",
             }))
         self.assertEqual(same_attempts, [1])
-        self.assertEqual(ctx.exception.data["backend"]["status"], 401)
+        self.assertEqual(ctx.exception.data, {
+            "details": "Mistral API error",
+            "backend": {
+                "status": 401,
+                "message": "Mistral API error (HTTP 401)",
+                "type": None,
+                "code": None,
+            },
+        })
 
-        # Errors: 429, TransportError, unexpected exception.
+        # 401 revision change -> 2nd consecutive 401 returns static HTTP 401.
+        creds_two_401 = FakeCredentials([
+            make_snapshot(token="tok-1", revision="rev-1"),
+            make_snapshot(token="tok-2", revision="rev-2"),
+        ])
+        two_attempts = []
+
+        async def ocr_two_401(**kwargs):
+            two_attempts.append(kwargs["http_headers"]["Authorization"])
+            raise make_mistral_error(401, f'{{"message":"bad Bearer {SECRET_HEADER} {SECRET_URL}"}}')
+
+        agent_two_401 = self._make_patched_agent(
+            session, make_config(creds_two_401),
+            mistral_cls=FakeOcrMistral(ocr_fn=ocr_two_401),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_two_401.ext_method(VNC.OCR_METHOD, {
+                "sessionId": session.id, "documentUrl": SECRET_URL,
+            }))
+        self.assertEqual(two_attempts, ["Bearer tok-1", "Bearer tok-2"])
+        self.assertEqual(ctx.exception.data, {
+            "details": "Mistral API error",
+            "backend": {
+                "status": 401,
+                "message": "Mistral API error (HTTP 401)",
+                "type": None,
+                "code": None,
+            },
+        })
+
+        # 401 -> ProviderAuthRequired on refresh returns static HTTP 401.
+        auth_refresh = ProviderAuthRequired(reason="expired", provider="mistral", message="re-login")
+        creds_401_auth = FakeCredentials([make_snapshot(token="tok-1", revision="rev-1"), auth_refresh])
+        agent_401_auth = self._make_patched_agent(
+            session, make_config(creds_401_auth),
+            mistral_cls=FakeOcrMistral(ocr_fn=ocr_401),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_401_auth.ext_method(VNC.OCR_METHOD, {
+                "sessionId": session.id, "documentUrl": SECRET_URL,
+            }))
+        self.assertEqual(ctx.exception.data, {
+            "details": "Mistral API error",
+            "backend": {
+                "status": 401,
+                "message": "Mistral API error (HTTP 401)",
+                "type": None,
+                "code": None,
+            },
+        })
+
+        # Errors: 429 (redacts documentUrl, fileName, Bearer), TransportError, ProviderAuthRequired, RuntimeError.
         async def ocr_429(**kwargs):
-            raise make_mistral_error(429, '{"message":"Rate limited","type":"rate_limited","code":"1300"}')
+            body = json.dumps({
+                "message": ("x" * 185) + f" {SECRET_URL} {SECRET_NAME} Bearer {SECRET_HEADER}\nline2",
+                "type": f"rate_limited {SECRET_URL}",
+                "code": "1300",
+            })
+            raise make_mistral_error(429, body)
 
         agent_429 = self._make_patched_agent(
             session, make_config(FakeCredentials([make_snapshot()])),
@@ -851,10 +940,58 @@ class VibeExtrasTest(unittest.TestCase):
         )
         with self.assertRaises(RequestError) as ctx:
             asyncio.run(agent_429.ext_method(VNC.OCR_METHOD, {
-                "sessionId": session.id, "documentUrl": "https://docs.example.test/a.pdf",
+                "sessionId": session.id, "documentUrl": SECRET_URL,
             }))
         self.assertEqual(ctx.exception.data["backend"]["status"], 429)
+        rendered_429 = repr(ctx.exception.data)
+        for secret in (SECRET_EXC, SECRET_URL, SECRET_HEADER, "KEYMARK-secret-document"):
+            self.assertNotIn(secret, rendered_429)
+
+        async def ocr_429_b64(**kwargs):
+            body = json.dumps({
+                "message": ("x" * 185) + f" {SECRET_NAME} Bearer {SECRET_HEADER}",
+                "type": f"bad {SECRET_NAME}",
+                "code": "1301",
+            })
+            raise make_mistral_error(429, body)
+
+        agent_429_b64 = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            mistral_cls=FakeOcrMistral(ocr_fn=ocr_429_b64),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_429_b64.ext_method(VNC.OCR_METHOD, {
+                "sessionId": session.id, "documentBase64": pdf_b64,
+                "mimeType": "application/pdf", "fileName": SECRET_NAME,
+            }))
+        rendered_b64 = repr(ctx.exception.data)
+        for secret in (SECRET_NAME, SECRET_HEADER, "KEYMARK-secret-file"):
+            self.assertNotIn(secret, rendered_b64)
+
+        async def ocr_net(**kwargs):
+            raise httpx2.ConnectError(SECRET_EXC)
+
+        agent_net = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            mistral_cls=FakeOcrMistral(ocr_fn=ocr_net),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_net.ext_method(VNC.OCR_METHOD, {
+                "sessionId": session.id, "documentUrl": "https://docs.example.test/a.pdf",
+            }))
+        self.assertEqual(ctx.exception.data["details"], "Network error")
         self.assertNotIn(SECRET_EXC, repr(ctx.exception.data))
+
+        auth_req = ProviderAuthRequired(reason="missing_token", provider="mistral", message="sign in")
+        agent_auth = self._make_patched_agent(
+            session, make_config(FakeCredentials([auth_req])),
+            mistral_cls=FakeOcrMistral(),
+        )
+        with self.assertRaises(RequestError) as ctx:
+            asyncio.run(agent_auth.ext_method(VNC.OCR_METHOD, {
+                "sessionId": session.id, "documentUrl": "https://docs.example.test/a.pdf",
+            }))
+        self.assertEqual(ctx.exception.data["backend"]["type"], "vibe_auth_required")
 
         async def ocr_boom(**kwargs):
             raise RuntimeError(SECRET_EXC)
@@ -1053,6 +1190,59 @@ class VibeExtrasTest(unittest.TestCase):
         self.assertTrue(res_other["signedIn"])
         self.assertEqual(res_other["backend"], "other")
         self.assertFalse(res_other["billingAvailable"])
+
+        # includeBilling=False still enforces req["timeout"] around credentials.resolve().
+        class HangingCredentials:
+            async def resolve(self):
+                await asyncio.sleep(5)
+
+            async def reject(self, *, observed_revision, reason):
+                pass
+
+        agent_hang = self._make_patched_agent(
+            session, make_config(HangingCredentials()),
+            http_cls=FakeHttpClient([]),
+        )
+        with patch.object(VNC, "_timeout", ShortWatchdog):
+            with self.assertRaises(InvalidRequestError) as ctx:
+                asyncio.run(agent_hang.ext_method(VNC.STATUS_METHOD, {
+                    "sessionId": session.id, "includeBilling": False, "timeout": 12,
+                }))
+        self.assertEqual(ctx.exception.data, {"timeout": "total", "seconds": 12.0})
+
+        # Non-finite usage_percentage: drops non-finite window alone, or drops budget when main pct is non-finite.
+        async def get_non_finite_window(url, **kwargs):
+            if url.endswith("/v1/billing/subscription"):
+                return make_http_response(404, {"detail": "none"}, method="GET", url=url)
+            return make_http_response(200, text=(
+                '{"vibe_budget":{"usage_percentage":10.0,"included":true,"windows":['
+                '{"name":"month","usage_percentage":10.0,"resets_at":null},'
+                '{"name":"bad","usage_percentage":NaN,"resets_at":null}]}}'
+            ), method="GET", url=url)
+
+        agent_nf_win = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            http_cls=FakeHttpClient([], get_fn=get_non_finite_window),
+        )
+        res_nf_win = asyncio.run(agent_nf_win.ext_method(VNC.STATUS_METHOD, {"sessionId": session.id}))
+        self.assertTrue(res_nf_win["billingAvailable"])
+        self.assertEqual(len(res_nf_win["budget"]["windows"]), 1)
+        self.assertEqual(res_nf_win["budget"]["windows"][0]["name"], "month")
+
+        async def get_non_finite_main(url, **kwargs):
+            if url.endswith("/v1/billing/subscription"):
+                return make_http_response(404, {"detail": "none"}, method="GET", url=url)
+            return make_http_response(200, text=(
+                '{"vibe_budget":{"usage_percentage":Infinity,"included":true,"windows":[]}}'
+            ), method="GET", url=url)
+
+        agent_nf_main = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            http_cls=FakeHttpClient([], get_fn=get_non_finite_main),
+        )
+        res_nf_main = asyncio.run(agent_nf_main.ext_method(VNC.STATUS_METHOD, {"sessionId": session.id}))
+        self.assertFalse(res_nf_main["billingAvailable"])
+        self.assertIsNone(res_nf_main["budget"])
 
 
 if __name__ == "__main__":
