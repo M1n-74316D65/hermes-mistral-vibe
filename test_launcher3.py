@@ -59,6 +59,11 @@ REQUIRED = (
     "vibe.utils.http:VibeAsyncHTTPClient",
     "vibe.utils.http:build_ssl_context",
     "vibe.utils.http:get_user_agent",
+    "vibe.app_server.web_tools._web_search:WEB_SEARCH_INSTRUCTIONS",
+    "vibe.app_server.web_tools._web_search:WebSearchError",
+    "vibe.app_server.web_tools._web_search:parse_web_search_response",
+    "vibe.app_server._billing:SubscriptionResult",
+    "vibe.app_server._billing:BudgetResult",
 )
 # The 20 allowlist names of e52a1b5 plus VIBE_CLI_OIDC_FLOW (N3), literally.
 ALLOWLIST = (
@@ -401,10 +406,10 @@ class Launcher3Test(SignInCase):
                 self.assertFalse(hasattr(vibe_session_model, "session_model_setter"))
 
     def test_required_symbols_exact(self):
-        self.assertEqual(len(REQUIRED), 29)
-        self.assertEqual(len(set(REQUIRED)), 29)
+        self.assertEqual(len(REQUIRED), 34)
+        self.assertEqual(len(set(REQUIRED)), 34)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
-        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 29)
+        self.assertEqual(len(set(vibe_session_model.REQUIRED_SYMBOLS)), 34)
 
     def test_sign_in_code_line(self):
         url_line = f"INFO sign-in-url: {URL}"

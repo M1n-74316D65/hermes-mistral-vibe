@@ -41,6 +41,11 @@ REQUIRED_SYMBOLS = (
     "vibe.utils.http:VibeAsyncHTTPClient",
     "vibe.utils.http:build_ssl_context",
     "vibe.utils.http:get_user_agent",
+    "vibe.app_server.web_tools._web_search:WEB_SEARCH_INSTRUCTIONS",
+    "vibe.app_server.web_tools._web_search:WebSearchError",
+    "vibe.app_server.web_tools._web_search:parse_web_search_response",
+    "vibe.app_server._billing:SubscriptionResult",
+    "vibe.app_server._billing:BudgetResult",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 # The exit status of this file run as a script when main() refuses to start Vibe: the plugin reports it to Hermes

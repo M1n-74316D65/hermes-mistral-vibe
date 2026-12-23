@@ -2,9 +2,12 @@
 import asyncio
 import base64
 import binascii
+import importlib.metadata
+import ipaddress
 import json
 import math
 import re
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -13,6 +16,9 @@ METHOD = "hermes/v1/complete"
 MODELS_METHOD = "hermes/v1/models"
 TTS_METHOD = "hermes/v1/tts"
 STT_METHOD = "hermes/v1/stt"
+WEB_SEARCH_METHOD = "hermes/v1/web_search"
+OCR_METHOD = "hermes/v1/ocr"
+STATUS_METHOD = "hermes/v1/status"
 
 VALID_TTS_FORMATS = frozenset({"mp3", "wav", "opus", "flac", "pcm"})
 MAX_TTS_TEXT_CHARS = 10_000
@@ -23,6 +29,17 @@ DEFAULT_TTS_VOICE = "gb_jane_neutral"
 DEFAULT_STT_MODEL = "voxtral-mini-latest"
 DEFAULT_AUDIO_TIMEOUT = 120.0
 DEFAULT_MISTRAL_SERVER_URL = "https://api.mistral.ai"
+
+DEFAULT_WEB_SEARCH_MODEL = "mistral-medium-latest"
+MAX_WEB_SEARCH_QUERY_CHARS = 2_000
+MAX_WEB_SEARCH_LIMIT = 20
+DEFAULT_WEB_SEARCH_LIMIT = 5
+DEFAULT_OCR_MODEL = "mistral-ocr-latest"
+MAX_OCR_DOCUMENT_BYTES = 25 * 1024 * 1024
+MAX_OCR_DOCUMENT_B64_BYTES = 34 * 1024 * 1024
+ALLOWED_OCR_DOC_MIMES = frozenset({"application/pdf"})
+VALID_OCR_TABLE_FORMATS = frozenset({"markdown", "html"})
+DEFAULT_STATUS_TIMEOUT = 15.0
 
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
@@ -36,6 +53,16 @@ _AUDIO_FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
 _AUDIO_LANG_RE = re.compile(r"^[A-Za-z0-9_-]{2,16}\Z")
 _ASR_PREFIX_RE = re.compile(r"^language\s+\S+\s+<asr_text>\s*", re.IGNORECASE)
 _VERSION_PATH_RE = re.compile(r"/v\d+(?:/.*)?\Z", re.IGNORECASE)
+_OCR_PAGES_STR_RE = re.compile(r"^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\Z")
+_OCR_MIME_DEFAULT_NAMES = {
+    "application/pdf": "document.pdf",
+    "image/png": "document.png",
+    "image/jpeg": "document.jpg",
+    "image/webp": "document.webp",
+    "image/gif": "document.gif",
+}
+_BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
+_WS_OR_CTRL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 # r13b B10: the reasoning word Hermes sends -> the per-call route copy's request_thinking. Every value is a word
 # Vibe 3.2.7 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
 REQUEST_THINKING = {"none": "lowest", "minimal": "low", "low": "low", "medium": "medium", "high": "high",
@@ -372,18 +399,259 @@ def _safe_chain(root, *attrs):
     return obj
 
 
-def audio_server_url(config, session):
-    """Resolve Mistral audio server_url from custom speech api_base, else config.base_url without /vN."""
-    speech_raw = _safe_chain(session, "app_server", "resources", "config", "current", "speech", "provider", "api_base")
-    speech_base = _normalize_http_url(speech_raw)
-    if speech_base is not None and speech_base.lower() != DEFAULT_MISTRAL_SERVER_URL:
-        return speech_base
+def _sanitize_error_text(value, query=None):
+    """Strip control chars, redact Bearer tokens and echoed query, collapse whitespace, cap at 200 chars."""
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in value)
+    cleaned = _BEARER_RE.sub("Bearer [redacted]", cleaned)
+    if isinstance(query, str):
+        stripped_query = query.strip()
+        if len(stripped_query) >= 3:
+            cleaned = re.sub(re.escape(stripped_query), "[query]", cleaned, flags=re.IGNORECASE)
+    cleaned = " ".join(cleaned.split())
+    return _cut(cleaned) if cleaned else None
+
+
+def _endpoint_host(url):
+    """Return scheme://host[:port] without path, query, fragment, or userinfo."""
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{parsed.scheme.lower()}://{netloc}"
+
+
+def validate_web_search_params(params):
+    """Validate hermes/v1/web_search request params without echoing untrusted payloads."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid web search request parameters")
+    query = params.get("query")
+    if not isinstance(query, str):
+        raise ValueError("Invalid web search query")
+    if "\x00" in query:
+        raise ValueError("Invalid web search query")
+    stripped = query.strip()
+    if not stripped:
+        raise ValueError("Web search query must not be empty")
+    if len(query) > MAX_WEB_SEARCH_QUERY_CHARS:
+        raise ValueError("Web search query exceeds maximum length")
+    raw_limit = params.get("limit")
+    if raw_limit is None:
+        limit = DEFAULT_WEB_SEARCH_LIMIT
+    elif isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and 1 <= raw_limit <= 100:
+        limit = min(raw_limit, MAX_WEB_SEARCH_LIMIT)
+    else:
+        raise ValueError("Invalid web search limit")
+    return {
+        "query": stripped,
+        "limit": limit,
+        "model": _validate_optional_audio_id(params.get("model"), "web search model"),
+        "timeout": _validate_audio_timeout(params.get("timeout")),
+    }
+
+
+def _validate_ocr_url(raw_url):
+    """Validate a public https:// document URL without echoing it in errors."""
+    if not isinstance(raw_url, str):
+        raise ValueError("Invalid OCR document URL")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_url):
+        raise ValueError("Invalid OCR document URL")
+    url = raw_url.strip()
+    if not url or len(url) > 2048 or _WS_OR_CTRL_RE.search(url):
+        raise ValueError("Invalid OCR document URL")
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("OCR document URL must use https")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("OCR document URL must not include credentials")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Invalid OCR document URL") from None
+    hostname = parsed.hostname
+    if not hostname or "%" in hostname:
+        raise ValueError("Invalid OCR document URL")
+    host_cmp = hostname.lower().rstrip(".")
+    if host_cmp == "localhost" or host_cmp.endswith(".localhost"):
+        raise ValueError("OCR document URL host is not allowed")
+    try:
+        addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if (addr.is_loopback or addr.is_private or addr.is_link_local
+                or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+            raise ValueError("OCR document URL host is not allowed")
+    return url
+
+
+def _validate_ocr_pages(raw_pages):
+    """Validate optional OCR pages selector (range string or list of ints)."""
+    if raw_pages is None:
+        return None
+    if isinstance(raw_pages, str):
+        if len(raw_pages) <= 100 and _OCR_PAGES_STR_RE.fullmatch(raw_pages):
+            return raw_pages
+        raise ValueError("Invalid OCR pages parameter")
+    if isinstance(raw_pages, list):
+        if not (1 <= len(raw_pages) <= 200):
+            raise ValueError("Invalid OCR pages parameter")
+        for item in raw_pages:
+            if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item <= 10_000):
+                raise ValueError("Invalid OCR pages parameter")
+        return list(raw_pages)
+    raise ValueError("Invalid OCR pages parameter")
+
+
+def validate_ocr_params(params):
+    """Validate hermes/v1/ocr request params without echoing documents, URLs, or filenames."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid OCR request parameters")
+    raw_b64 = params.get("documentBase64")
+    raw_url = params.get("documentUrl")
+    has_b64 = raw_b64 is not None
+    has_url = raw_url is not None
+    if has_b64 and has_url:
+        raise ValueError("Provide either documentBase64 or documentUrl, not both")
+    if not has_b64 and not has_url:
+        raise ValueError("Either documentBase64 or documentUrl is required")
+
+    cleaned_b64 = None
+    doc_url = None
+    mime = None
+    file_name = None
+    is_image = False
+
+    if has_b64:
+        if not isinstance(raw_b64, str):
+            raise ValueError("Invalid OCR document data")
+        # Check raw base64 size BEFORE stripping ASCII whitespace.
+        if len(raw_b64) > MAX_OCR_DOCUMENT_B64_BYTES:
+            raise ValueError("OCR document data exceeds maximum size")
+        cleaned_b64 = raw_b64.translate(_ASCII_WS)
+        if not cleaned_b64:
+            raise ValueError("Empty OCR document data")
+        try:
+            doc_bytes = base64.b64decode(cleaned_b64, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("Invalid base64 OCR document data") from None
+        if not doc_bytes:
+            raise ValueError("Empty OCR document data")
+        if len(doc_bytes) > MAX_OCR_DOCUMENT_BYTES:
+            raise ValueError("OCR document exceeds maximum size")
+        raw_mime = params.get("mimeType")
+        if not isinstance(raw_mime, str):
+            raise ValueError("OCR mimeType is required")
+        mime = raw_mime.strip().lower()
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+        if mime not in (ALLOWED_OCR_DOC_MIMES | ALLOWED_IMAGE_MIMES):
+            raise ValueError("Unsupported OCR document media type")
+        is_image = mime in ALLOWED_IMAGE_MIMES
+        file_name = _OCR_MIME_DEFAULT_NAMES.get(mime, "document.pdf")
+        raw_name = params.get("fileName")
+        if isinstance(raw_name, str):
+            base = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
+            if base not in (".", "..") and _AUDIO_FILE_NAME_RE.fullmatch(base):
+                file_name = base
+    else:
+        doc_url = _validate_ocr_url(raw_url)
+        raw_is_image = params.get("isImage")
+        if raw_is_image is None:
+            is_image = False
+        elif isinstance(raw_is_image, bool):
+            is_image = raw_is_image
+        else:
+            raise ValueError("Invalid OCR isImage flag")
+
+    raw_tf = params.get("tableFormat")
+    if raw_tf is None:
+        table_format = None
+    elif isinstance(raw_tf, str) and raw_tf.lower() in VALID_OCR_TABLE_FORMATS:
+        table_format = raw_tf.lower()
+    else:
+        raise ValueError("Invalid OCR table format")
+
+    raw_header = params.get("extractHeader")
+    if raw_header is None:
+        extract_header = False
+    elif isinstance(raw_header, bool):
+        extract_header = raw_header
+    else:
+        raise ValueError("Invalid OCR extractHeader flag")
+
+    raw_footer = params.get("extractFooter")
+    if raw_footer is None:
+        extract_footer = False
+    elif isinstance(raw_footer, bool):
+        extract_footer = raw_footer
+    else:
+        raise ValueError("Invalid OCR extractFooter flag")
+
+    return {
+        "document_base64": cleaned_b64,
+        "document_url": doc_url,
+        "mime_type": mime,
+        "file_name": file_name,
+        "is_image": is_image,
+        "pages": _validate_ocr_pages(params.get("pages")),
+        "table_format": table_format,
+        "extract_header": extract_header,
+        "extract_footer": extract_footer,
+        "model": _validate_optional_audio_id(params.get("model"), "OCR model"),
+        "timeout": _validate_audio_timeout(params.get("timeout")),
+    }
+
+
+def validate_status_params(params):
+    """Validate hermes/v1/status request params."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid status request parameters")
+    raw_billing = params.get("includeBilling")
+    if raw_billing is None:
+        include_billing = True
+    elif isinstance(raw_billing, bool):
+        include_billing = raw_billing
+    else:
+        raise ValueError("Invalid status includeBilling flag")
+    raw_timeout = params.get("timeout")
+    if raw_timeout is None:
+        timeout = DEFAULT_STATUS_TIMEOUT
+    elif (isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool)
+          and 1 <= raw_timeout <= 120 and math.isfinite(raw_timeout)):
+        timeout = float(raw_timeout)
+    else:
+        raise ValueError("Invalid status timeout")
+    return {"include_billing": include_billing, "timeout": timeout}
+
+
+def platform_server_url(config):
+    """Resolve Mistral platform server URL from config.base_url without trailing /vN path."""
     cfg_base = _normalize_http_url(getattr(config, "base_url", None))
     if cfg_base is not None:
         parsed = urlsplit(cfg_base)
         path = _VERSION_PATH_RE.sub("", parsed.path).rstrip("/")
         return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
     return DEFAULT_MISTRAL_SERVER_URL
+
+
+def audio_server_url(config, session):
+    """Resolve Mistral audio server_url from custom speech api_base, else config.base_url without /vN."""
+    speech_raw = _safe_chain(session, "app_server", "resources", "config", "current", "speech", "provider", "api_base")
+    speech_base = _normalize_http_url(speech_raw)
+    if speech_base is not None and speech_base.lower() != DEFAULT_MISTRAL_SERVER_URL:
+        return speech_base
+    return platform_server_url(config)
 
 
 def strip_asr_prefix(text):
@@ -419,7 +687,13 @@ def install(agent_class):
     from mistralai_vibe_local_harness.vibe import ProviderAuthRequired
     from mistralai_vibe_local_harness.vibe.adapters.mistral import ProviderStreamError, execute_mistral_completion
     from vibe.acp.exceptions import InvalidRequestError
+    from vibe.app_server._billing import BudgetResult, SubscriptionResult
     from vibe.app_server._unified_harness_backend_adapter import UnifiedHarnessBackendAdapter
+    from vibe.app_server.web_tools._web_search import (
+        WEB_SEARCH_INSTRUCTIONS,
+        WebSearchError,
+        parse_web_search_response,
+    )
     from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context, get_user_agent
 
     RUNTIME_ERROR = "Hermes native completion requires Vibe's unified session runtime"
@@ -434,6 +708,9 @@ def install(agent_class):
         def __init__(self, required):
             super().__init__()
             self.required = required
+
+    class _Unauthorized401(Exception):
+        """Internal sentinel for HTTP 401 replay decisions; carries no response body or headers."""
 
     class _StreamRestart(Exception):
         """Raised by the retry observer: the harness would retry a stream this call already got a delta of.
@@ -802,7 +1079,7 @@ def install(agent_class):
             })
         return {"models": rows}
 
-    async def _run_mistral_audio(agent, params, timeout, call_fn):
+    def _resolve_adapter_config(agent, params, *, backend_error=None):
         session = agent._get_session(params.get("sessionId"))
         adapter = _ADAPTERS.get(session.id)
         if adapter is None:
@@ -810,9 +1087,13 @@ def install(agent_class):
         config = _attr(adapter, "_adapter_config")
         if not (dataclasses.is_dataclass(config) and not isinstance(config, type)):
             raise InvalidRequestError(RUNTIME_ERROR)
-        if _attr(config, "backend") != "mistral":
-            raise InvalidRequestError("Hermes audio requires Vibe's Mistral backend")
-        server_url = audio_server_url(config, session)
+        if backend_error is not None and _attr(config, "backend") != "mistral":
+            raise InvalidRequestError(backend_error)
+        return session, config
+
+    async def _run_mistral_sdk(agent, params, timeout, call_fn, *, server_url_fn, backend_error, timeout_label):
+        session, config = _resolve_adapter_config(agent, params, backend_error=backend_error)
+        server_url = server_url_fn(config, session)
         no_retry = RetryConfig(
             strategy="none",
             backoff=BackoffStrategy(0, 0, 0, 0),
@@ -866,7 +1147,7 @@ def install(agent_class):
         except TimeoutError as exc:
             if not watchdog.expired():
                 raise
-            error = InvalidRequestError(f"Mistral Vibe sent no audio response for {timeout:g} seconds")
+            error = InvalidRequestError(f"Mistral Vibe sent no {timeout_label} response for {timeout:g} seconds")
             error.data = {"timeout": "total", "seconds": timeout}
             raise error from exc
         except _AuthRequired as exc:
@@ -875,6 +1156,75 @@ def install(agent_class):
                  "backend": {"status": 401, "message": "Mistral Vibe sign-in required",
                              "type": "vibe_auth_required",
                              "code": _cut(getattr(exc.required, "reason", None))}})
+        except MistralError as exc:
+            status = getattr(exc, "status_code", None)
+            if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
+                raise
+            raise RequestError.internal_error(
+                {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
+            ) from exc
+
+    async def _run_mistral_http(
+        agent, params, timeout, call_fn, *, backend_error, timeout_label,
+        auth_required_fn=None, unauthorized_fn=None,
+    ):
+        session, config = _resolve_adapter_config(agent, params, backend_error=backend_error)
+
+        async def invoke_once(snapshot):
+            headers = {"user-agent": get_user_agent("mistral"), **dict(_attr(snapshot, "headers"))}
+            async with VibeAsyncHTTPClient(
+                verify=build_ssl_context(),
+                follow_redirects=False,
+                timeout=httpx2.Timeout(timeout),
+            ) as http_client:
+                return await call_fn(http_client, headers, session, config)
+
+        async def attempt():
+            credentials = _attr(config, "credentials")
+            credential = await _attr(credentials, "resolve")()
+            if isinstance(credential, ProviderAuthRequired):
+                raise _AuthRequired(credential)
+            try:
+                return await invoke_once(credential)
+            except _Unauthorized401:
+                await _attr(credentials, "reject")(
+                    observed_revision=_attr(credential, "revision"), reason="http_unauthorized")
+                second = await _attr(credentials, "resolve")()
+                if isinstance(second, ProviderAuthRequired):
+                    raise _Unauthorized401() from None
+                if _attr(second, "revision") == _attr(credential, "revision"):
+                    raise _Unauthorized401() from None
+                return await invoke_once(second)
+
+        try:
+            async with _timeout(timeout) as watchdog:
+                return await attempt()
+        except httpx2.TransportError as exc:
+            raise RequestError.internal_error(
+                {"details": "Network error",
+                 "backend": {"status": None, "message": "Network error", "type": None, "code": None}}
+            ) from exc
+        except TimeoutError as exc:
+            if not watchdog.expired():
+                raise
+            error = InvalidRequestError(f"Mistral Vibe sent no {timeout_label} response for {timeout:g} seconds")
+            error.data = {"timeout": "total", "seconds": timeout}
+            raise error from exc
+        except _AuthRequired as exc:
+            if auth_required_fn is not None:
+                return auth_required_fn(exc.required)
+            raise RequestError.internal_error(
+                {"details": "Mistral Vibe sign-in required",
+                 "backend": {"status": 401, "message": "Mistral Vibe sign-in required",
+                             "type": "vibe_auth_required",
+                             "code": _cut(getattr(exc.required, "reason", None))}})
+        except _Unauthorized401:
+            if unauthorized_fn is not None:
+                return unauthorized_fn()
+            raise RequestError.internal_error(
+                {"details": "Mistral API error",
+                 "backend": {"status": 401, "message": "Mistral API error (HTTP 401)",
+                             "type": None, "code": None}}) from None
         except MistralError as exc:
             status = getattr(exc, "status_code", None)
             if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
@@ -921,7 +1271,12 @@ def install(agent_class):
                 raise RuntimeError("Empty TTS audio response")
             return {"audioBase64": cleaned, "format": req["format"], "model": model, "voice": voice}
 
-        return await _run_mistral_audio(agent, params, req["timeout"], call_tts)
+        return await _run_mistral_sdk(
+            agent, params, req["timeout"], call_tts,
+            server_url_fn=audio_server_url,
+            backend_error="Hermes audio requires Vibe's Mistral backend",
+            timeout_label="audio",
+        )
 
     async def transcribe_audio_rpc(agent, params):
         try:
@@ -960,7 +1315,277 @@ def install(agent_class):
                 "language": language if isinstance(language, str) else None,
             }
 
-        return await _run_mistral_audio(agent, params, req["timeout"], call_stt)
+        return await _run_mistral_sdk(
+            agent, params, req["timeout"], call_stt,
+            server_url_fn=audio_server_url,
+            backend_error="Hermes audio requires Vibe's Mistral backend",
+            timeout_label="audio",
+        )
+
+    async def run_web_search_rpc(agent, params):
+        try:
+            req = validate_web_search_params(params)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+        async def call_search(http_client, headers, session, config):
+            cfg_model = _safe_chain(
+                session, "app_server", "resources", "config", "current", "tools", "web_search", "model")
+            fallback_model = (
+                cfg_model if isinstance(cfg_model, str) and _AUDIO_ID_RE.fullmatch(cfg_model)
+                else DEFAULT_WEB_SEARCH_MODEL
+            )
+            model = req["model"] or fallback_model
+            url = f"{platform_server_url(config)}/v1/conversations"
+            payload = {
+                "model": model,
+                "instructions": WEB_SEARCH_INSTRUCTIONS,
+                "tools": [{"type": "web_search"}],
+                "inputs": req["query"],
+                "store": False,
+            }
+            response = await http_client.post(url, json=payload, headers=headers)
+            status = response.status_code
+            if status == 401:
+                raise _Unauthorized401()
+            if not (200 <= status < 300):
+                raw_text = getattr(response, "text", None)
+                info = _failure(status, raw_text if isinstance(raw_text, str) else "")
+                info["message"] = _sanitize_error_text(info["message"], req["query"])
+                info["type"] = _sanitize_error_text(info["type"], req["query"])
+                info["code"] = _sanitize_error_text(info["code"], req["query"])
+                raise RequestError.internal_error({"details": "Mistral API error", "backend": info})
+            try:
+                body = response.json()
+            except (ValueError, RecursionError):
+                raise InvalidRequestError("Mistral web search returned an unusable response") from None
+            try:
+                result = parse_web_search_response(body, query=req["query"])
+            except WebSearchError:
+                raise InvalidRequestError("Mistral web search returned an unusable response") from None
+            return {
+                "query": result.query,
+                "answer": result.answer,
+                "sources": [{"title": s.title, "url": s.url} for s in result.sources[:req["limit"]]],
+                "model": model,
+            }
+
+        return await _run_mistral_http(
+            agent, params, req["timeout"], call_search,
+            backend_error="Hermes web search requires Vibe's Mistral backend",
+            timeout_label="web search",
+        )
+
+    async def process_ocr_rpc(agent, params):
+        try:
+            req = validate_ocr_params(params)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+        async def call_ocr(client, headers, session, config):
+            model = req["model"] or DEFAULT_OCR_MODEL
+            if req["document_base64"] is not None:
+                data_uri = f"data:{req['mime_type']};base64,{req['document_base64']}"
+                if req["is_image"]:
+                    document = {"type": "image_url", "image_url": data_uri}
+                else:
+                    document = {"type": "document_url", "document_url": data_uri}
+                    if req["file_name"]:
+                        document["document_name"] = req["file_name"]
+            else:
+                if req["is_image"]:
+                    document = {"type": "image_url", "image_url": req["document_url"]}
+                else:
+                    document = {"type": "document_url", "document_url": req["document_url"]}
+            kwargs = {
+                "model": model,
+                "document": document,
+                "include_image_base64": False,
+            }
+            if req["pages"] is not None:
+                kwargs["pages"] = req["pages"]
+            if req["table_format"] is not None:
+                kwargs["table_format"] = req["table_format"]
+            if req["extract_header"]:
+                kwargs["extract_header"] = True
+            if req["extract_footer"]:
+                kwargs["extract_footer"] = True
+            response = await client.ocr.process_async(
+                **kwargs,
+                http_headers=headers,
+                timeout_ms=int(req["timeout"] * 1000),
+            )
+            raw_pages = getattr(response, "pages", None)
+            if not isinstance(raw_pages, list):
+                raise RuntimeError("Invalid OCR response")
+            pages = []
+            for fallback_idx, page in enumerate(raw_pages):
+                idx = getattr(page, "index", None)
+                if not (isinstance(idx, int) and not isinstance(idx, bool)):
+                    idx = fallback_idx
+                md = getattr(page, "markdown", None)
+                if not isinstance(md, str):
+                    raise RuntimeError("Invalid OCR page response")
+                hdr = getattr(page, "header", None)
+                ftr = getattr(page, "footer", None)
+                pages.append({
+                    "index": idx,
+                    "markdown": md,
+                    "header": hdr if isinstance(hdr, str) else None,
+                    "footer": ftr if isinstance(ftr, str) else None,
+                })
+            if not pages:
+                joined = ""
+            elif len(pages) == 1:
+                joined = pages[0]["markdown"]
+            else:
+                joined = "\n\n".join(f"<!-- page {p['index']} -->\n\n{p['markdown']}" for p in pages)
+            resp_model = getattr(response, "model", None)
+            usage = getattr(response, "usage_info", None)
+            pp = getattr(usage, "pages_processed", None)
+            return {
+                "model": resp_model if isinstance(resp_model, str) and resp_model else model,
+                "pageCount": len(pages),
+                "pages": pages,
+                "markdown": joined,
+                "pagesProcessed": pp if isinstance(pp, int) and not isinstance(pp, bool) else None,
+            }
+
+        return await _run_mistral_sdk(
+            agent, params, req["timeout"], call_ocr,
+            server_url_fn=lambda cfg, sess: platform_server_url(cfg),
+            backend_error="Hermes OCR requires Vibe's Mistral backend",
+            timeout_label="OCR",
+        )
+
+    async def vibe_status_rpc(agent, params):
+        try:
+            req = validate_status_params(params)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+        session, config = _resolve_adapter_config(agent, params, backend_error=None)
+        try:
+            vibe_version = importlib.metadata.version("mistral-vibe")
+        except importlib.metadata.PackageNotFoundError:
+            vibe_version = "unknown"
+        backend = getattr(config, "backend", None)
+        backend_str = backend if isinstance(backend, str) else None
+        active_model = getattr(config, "active_model_alias", None)
+        active_model_str = active_model if isinstance(active_model, str) else None
+        models_list = _safe_chain(session, "app_server", "resources", "config", "current", "models")
+        models_count = 0
+        if isinstance(models_list, (list, tuple)):
+            for entry in models_list:
+                if getattr(entry, "requires", None) is not None:
+                    continue
+                alias = getattr(entry, "alias", None)
+                if isinstance(alias, str) and alias:
+                    models_count += 1
+        server_url = platform_server_url(config)
+        base = {
+            "vibeVersion": vibe_version,
+            "backend": backend_str,
+            "activeModel": active_model_str,
+            "modelsCount": models_count,
+            "endpointHost": _endpoint_host(server_url),
+        }
+
+        def signed_out(reason):
+            return {
+                **base,
+                "signedIn": False,
+                "authReason": _cut(reason),
+                "billingAvailable": False,
+                "subscription": None,
+                "budget": None,
+            }
+
+        if not req["include_billing"] or backend_str != "mistral":
+            credentials = _attr(config, "credentials")
+            credential = await _attr(credentials, "resolve")()
+            if isinstance(credential, ProviderAuthRequired):
+                return signed_out(getattr(credential, "reason", None))
+            return {
+                **base,
+                "signedIn": True,
+                "authReason": None,
+                "billingAvailable": False,
+                "subscription": None,
+                "budget": None,
+            }
+
+        async def call_billing(http_client, headers, sess, cfg):
+            async def fetch_endpoint(path):
+                try:
+                    resp = await http_client.get(f"{server_url}{path}", headers=headers)
+                except httpx2.TransportError:
+                    return None, False
+                if resp.status_code == 401:
+                    return None, True
+                if not (200 <= resp.status_code < 300):
+                    return None, False
+                try:
+                    return resp.json(), False
+                except (ValueError, RecursionError):
+                    return None, False
+
+            (sub_body, sub_401), (bud_body, bud_401) = await asyncio.gather(
+                fetch_endpoint("/v1/billing/subscription"),
+                fetch_endpoint("/v1/billing/budget"),
+            )
+            if sub_401 or bud_401:
+                raise _Unauthorized401()
+
+            subscription = None
+            if sub_body is not None:
+                try:
+                    sub = SubscriptionResult.model_validate(sub_body)
+                    subscription = {
+                        "planName": sub.plan_name,
+                        "vibePaygEnabled": sub.vibe_payg_enabled,
+                    }
+                except pydantic.ValidationError:
+                    subscription = None
+
+            budget = None
+            if bud_body is not None:
+                try:
+                    budget_res = BudgetResult.model_validate(bud_body)
+                    det = budget_res.vibe_budget
+                    if det is not None:
+                        budget = {
+                            "hasAllowance": det.has_allowance,
+                            "usagePercentage": float(det.usage_percentage),
+                            "resetAt": det.reset_at,
+                            "paygEnabled": det.payg_enabled,
+                            "windows": [
+                                {
+                                    "name": w.name,
+                                    "usagePercentage": float(w.usage_percentage),
+                                    "resetsAt": w.resets_at,
+                                }
+                                for w in det.windows
+                            ],
+                        }
+                except pydantic.ValidationError:
+                    budget = None
+
+            return {
+                **base,
+                "signedIn": True,
+                "authReason": None,
+                "billingAvailable": bool(subscription is not None or budget is not None),
+                "subscription": subscription,
+                "budget": budget,
+            }
+
+        return await _run_mistral_http(
+            agent, params, req["timeout"], call_billing,
+            backend_error=None,
+            timeout_label="status",
+            auth_required_fn=lambda required: signed_out(getattr(required, "reason", None)),
+            unauthorized_fn=lambda: signed_out("http_unauthorized"),
+        )
 
     async def extension(self, method, params):
         if method == MODELS_METHOD:
@@ -987,6 +1612,30 @@ def install(agent_class):
             except Exception as exc:
                 raise RequestError.internal_error(
                     {"details": f"Hermes STT failed ({type(exc).__name__})"}) from exc
+        if method == WEB_SEARCH_METHOD:
+            try:
+                return await run_web_search_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes web search failed ({type(exc).__name__})"}) from exc
+        if method == OCR_METHOD:
+            try:
+                return await process_ocr_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes OCR failed ({type(exc).__name__})"}) from exc
+        if method == STATUS_METHOD:
+            try:
+                return await vibe_status_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes status failed ({type(exc).__name__})"}) from exc
         if method != METHOD:
             if original_extension is None:
                 raise RequestError.method_not_found(f"_{method}")

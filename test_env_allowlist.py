@@ -50,13 +50,18 @@ REQUIRED = (
     "vibe.utils.http:VibeAsyncHTTPClient",
     "vibe.utils.http:build_ssl_context",
     "vibe.utils.http:get_user_agent",
+    "vibe.app_server.web_tools._web_search:WEB_SEARCH_INSTRUCTIONS",
+    "vibe.app_server.web_tools._web_search:WebSearchError",
+    "vibe.app_server.web_tools._web_search:parse_web_search_response",
+    "vibe.app_server._billing:SubscriptionResult",
+    "vibe.app_server._billing:BudgetResult",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
     "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness.vibe",
     "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
     "mistralai.client.errors", "httpx2", "mistralai.client", "mistralai.client.utils.retries",
-    "vibe.utils.http",
+    "vibe.utils.http", "vibe.app_server.web_tools._web_search", "vibe.app_server._billing",
 )
 # The modules main() itself imports (no other Vibe module): mocked by launch().
 MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
