@@ -3,7 +3,10 @@
 Standard library only. It listens on 127.0.0.1 with a port the system picks, answers per scenario, and records
 every request (method, path, lower-cased headers, JSON body).
 """
+import base64
 import datetime
+import email.policy
+from email.parser import BytesParser
 import json
 import socket
 import threading
@@ -12,8 +15,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BIND = ("127.0.0.1", 0)
 SCENARIOS = ("text", "stream", "tool_call", "reasoning_tool_call", "429_once", "429_always", "drop", "slow", "http_error")
 COMPLETIONS_PATH = "/v1/chat/completions"
+SPEECH_PATH = "/v1/audio/speech"
+TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
 MANAGED_CONFIG_PATH = "/api/v1/code/managed-config"
 DEFAULT_MODEL = "mistral-vibe-cli-latest"
+FAKE_AUDIO_BYTES = b"OggS\x00\x02fake-opus-payload"
+DEFAULT_TRANSCRIPT_TEXT = "Hello from voice"
 USAGE = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
 STREAM_PARTS = ("Hel", "lo ", "world")
 REASONING_TEXT = "Plan "
@@ -29,6 +36,37 @@ SIGN_IN_PATH = "/vibe/sign-in"
 SIGN_IN_STATUS_PATH = "/vibe/sign-in/p1/status"
 SIGN_IN_EXCHANGE_PATH = "/vibe/sign-in/p1/exchange"
 SIGN_IN_OUTCOMES = ("completed", "denied", "expired")
+
+
+def parse_multipart(content_type, body):
+    """Parse multipart/form-data using stdlib email.parser (no cgi)."""
+    fields = {}
+    file_name = None
+    file_bytes = None
+    raw = (
+        b"Content-Type: " + content_type.encode("latin-1")
+        + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+    )
+    msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            filename = part.get_filename()
+            payload = part.get_payload(decode=True)
+            if payload is None:
+                raw_payload = part.get_payload()
+                payload = raw_payload.encode("utf-8") if isinstance(raw_payload, str) else b""
+            if filename is not None:
+                file_name = filename
+                file_bytes = payload
+            elif name:
+                fields[name] = payload.decode("utf-8", errors="replace")
+    return {
+        "fields": fields,
+        "file_name": file_name,
+        "file_size": len(file_bytes) if file_bytes is not None else 0,
+        "file_bytes": file_bytes if file_bytes is not None else b"",
+    }
 
 
 def tool_call(index=None):
@@ -84,7 +122,8 @@ def sse(event):
 class FakeMistral:
     """A running fake server; call stop() when done (tests register it with addCleanup)."""
 
-    def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None, usage=None):
+    def __init__(self, scenario, error_status=None, error_body=None, error_times=None, sign_in=None, sign_in_key=None,
+                 usage=None, audio_bytes=None, transcript_text=None):
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
         if sign_in not in (None, *SIGN_IN_OUTCOMES):
@@ -96,9 +135,12 @@ class FakeMistral:
         self.sign_in = sign_in
         self.sign_in_key = sign_in_key
         self.usage = usage
+        self.audio_bytes = FAKE_AUDIO_BYTES if audio_bytes is None else audio_bytes
+        self.transcript_text = DEFAULT_TRANSCRIPT_TEXT if transcript_text is None else transcript_text
         self.sign_in_polls = 0
         self.requests = []
         self.completions = 0
+        self.audio_calls = 0
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.server = ThreadingHTTPServer(BIND, make_handler(self))
@@ -116,15 +158,21 @@ class FakeMistral:
         self.thread.join(5)
 
     def record(self, method, path, headers, body):
-        try:
-            data = json.loads(body) if body else None
-        except ValueError:
-            data = None
-        entry = {"method": method, "path": path,
-                 "headers": {name.lower(): value for name, value in headers.items()}, "json": data}
+        lower_headers = {name.lower(): value for name, value in headers.items()}
+        content_type = lower_headers.get("content-type", "")
+        entry = {"method": method, "path": path, "headers": lower_headers, "json": None}
+        data = None
+        if content_type.lower().startswith("multipart/form-data"):
+            entry["multipart"] = parse_multipart(content_type, body)
+        else:
+            try:
+                data = json.loads(body) if body else None
+            except ValueError:
+                data = None
+            entry["json"] = data
         with self.lock:
             self.requests.append(entry)
-        return data
+        return entry["multipart"] if "multipart" in entry else data
 
     def answer_usage(self):
         """The usage of every answer: the `usage` dict given to the fake, else USAGE."""
@@ -135,6 +183,11 @@ class FakeMistral:
             self.completions += 1
             return self.completions
 
+    def next_audio_call(self):
+        with self.lock:
+            self.audio_calls += 1
+            return self.audio_calls
+
     def snapshot(self):
         """A copy of the requests recorded so far."""
         with self.lock:
@@ -143,6 +196,14 @@ class FakeMistral:
     def completion_posts(self):
         return [entry for entry in self.snapshot()
                 if entry["method"] == "POST" and entry["path"] == COMPLETIONS_PATH]
+
+    def speech_posts(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "POST" and entry["path"] == SPEECH_PATH]
+
+    def transcription_posts(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "POST" and entry["path"] == TRANSCRIPTIONS_PATH]
 
     def sign_in_start(self):
         """The body of POST /vibe/sign-in: attempt p1, its URLs on this fake, an expiry 10 minutes from now."""
@@ -180,6 +241,35 @@ def make_handler(fake):
                 return
             if fake.sign_in is not None and self.path == SIGN_IN_EXCHANGE_PATH:
                 self.send_json(200, {"api_key": fake.sign_in_key})
+                return
+            if self.path == SPEECH_PATH:
+                number = fake.next_audio_call()
+                if fake.scenario == "http_error" and (fake.error_times is None or number <= fake.error_times):
+                    self.send_json(fake.error_status, fake.error_body)
+                elif fake.scenario == "429_always" or (fake.scenario == "429_once" and number == 1):
+                    self.send_json(429, RATE_LIMIT_BODY)
+                elif fake.scenario == "drop":
+                    self.drop(False, DEFAULT_MODEL)
+                else:
+                    self.send_json(200, {"audio_data": base64.b64encode(fake.audio_bytes).decode("ascii")})
+                return
+            if self.path == TRANSCRIPTIONS_PATH:
+                number = fake.next_audio_call()
+                if fake.scenario == "http_error" and (fake.error_times is None or number <= fake.error_times):
+                    self.send_json(fake.error_status, fake.error_body)
+                elif fake.scenario == "429_always" or (fake.scenario == "429_once" and number == 1):
+                    self.send_json(429, RATE_LIMIT_BODY)
+                elif fake.scenario == "drop":
+                    self.drop(False, DEFAULT_MODEL)
+                else:
+                    fields = request.get("fields") if isinstance(request, dict) else {}
+                    fields = fields if isinstance(fields, dict) else {}
+                    self.send_json(200, {
+                        "model": fields.get("model") or "voxtral-mini-latest",
+                        "text": fake.transcript_text,
+                        "usage": {"prompt_audio_seconds": 2, "prompt_tokens": 0, "total_tokens": 4},
+                        "language": fields.get("language"),
+                    })
                 return
             if self.path != COMPLETIONS_PATH:
                 self.send_json(404, NOT_FOUND_BODY)
