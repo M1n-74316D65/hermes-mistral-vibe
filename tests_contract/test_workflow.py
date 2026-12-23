@@ -1,6 +1,9 @@
 """Checks of the GitHub Actions workflow, the CI requirements file and the README's Development section."""
 import hashlib
+import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -26,6 +29,10 @@ FRESH_HOMES = [
     'mkdir "$HERMES_HOME" "$VIBE_HOME"',
 ]
 HERMES_TARGET = f'test "$(git -C "$GITHUB_WORKSPACE/hermes-agent" rev-parse HEAD)" = {HERMES_COMMIT}'
+VIBE_VENV = [
+    "python3.12 -m venv .venv-vibe",
+    ".venv-vibe/bin/python -m pip install --require-hashes -r ci/requirements-vibe.txt",
+]
 TEST_GATES = [
     "PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s . -p 'test_*.py' -v",
     "PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest"
@@ -34,9 +41,32 @@ TEST_GATES = [
     " -p 'test_*.py' -v",
     "PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest"
     " discover -s tests_hermes -p 'test_*.py' -v",
-    "PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s tests_contract"
-    " -p 'test_*.py' -v",
 ]
+VALIDATE_PLUGINS = [
+    "PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m"
+    ' hermes_cli.main plugins validate "$PWD"',
+    "PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m"
+    ' hermes_cli.main plugins validate "$PWD/voice"',
+    "PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m"
+    ' hermes_cli.main plugins validate "$PWD/extras"',
+]
+CONTRACT_RUNNER_CODE = (
+    "import pathlib, sys, unittest; "
+    "shard = int(sys.argv[1]); "
+    'files = [p for i, p in enumerate(sorted(pathlib.Path("tests_contract").glob("test_*.py"))) '
+    "if i % 2 == shard - 1]; "
+    'assert files, "empty shard"; '
+    'print("Shard", shard, "files:", [p.name for p in files]); '
+    "loader = unittest.TestLoader(); "
+    "suite = unittest.TestSuite(loader.loadTestsFromName(p.stem) for p in files); "
+    "res = unittest.TextTestRunner(verbosity=2).run(suite); "
+    "sys.exit(0 if res.wasSuccessful() else 1)"
+)
+CONTRACT_GATE = (
+    "PYTHONPATH=.:tests_contract:$GITHUB_WORKSPACE/hermes-agent "
+    f".venv-vibe/bin/python -B -c '{CONTRACT_RUNNER_CODE}' "
+    '"${{ matrix.shard }}"'
+)
 LINT = [
     ".venv-vibe/bin/python -m pip install ruff==0.17.1",
     ".venv-vibe/bin/ruff check --isolated --no-cache --select E4,E7,E9,F --target-version py311 .",
@@ -115,6 +145,7 @@ class WorkflowTest(unittest.TestCase):
         job = data["jobs"]["test"]
         self.assertEqual(job["if"], "github.event_name != 'schedule'")
         self.assertEqual(job["runs-on"], "${{ matrix.os }}")
+        self.assertIs(job["strategy"]["fail-fast"], False)
         self.assertEqual(job["strategy"]["matrix"]["os"], ["ubuntu-latest", "macos-latest"])
         self.assertEqual(job["timeout-minutes"], 20)
         steps = job["steps"]
@@ -128,10 +159,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(steps[2]["with"]["python-version"], "3.12\n3.14\n")
         self.assertEqual(steps[3]["uses"].split("@")[0], "astral-sh/setup-uv")
         self.assertEqual(steps[4].get("working-directory"), "plugin")
-        self.assertEqual(run_lines(steps[4]), [
-            "python3.12 -m venv .venv-vibe",
-            ".venv-vibe/bin/python -m pip install --require-hashes -r ci/requirements-vibe.txt",
-        ])
+        self.assertEqual(run_lines(steps[4]), VIBE_VENV)
         self.assertNotIn("working-directory", steps[5])
         self.assertEqual(run_lines(steps[5]), ["uv sync --frozen --no-dev --python 3.14 --directory hermes-agent"])
         gates = steps[6:]
@@ -139,8 +167,67 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(step=step.get("name")):
                 self.assertNotIn("uses", step)
                 self.assertEqual(step.get("working-directory"), "plugin")
-        expected = [[HERMES_TARGET]] + [FRESH_HOMES + [gate] for gate in TEST_GATES] + [LINT, [SH_SYNTAX]]
+        expected = (
+            [[HERMES_TARGET]]
+            + [FRESH_HOMES + [gate] for gate in TEST_GATES]
+            + [FRESH_HOMES + VALIDATE_PLUGINS, LINT, [SH_SYNTAX]]
+        )
         self.assertEqual([run_lines(step) for step in gates], expected)
+
+    def test_contract_job(self):
+        _, data = load()
+        job = data["jobs"]["contract"]
+        self.assertEqual(job["if"], "github.event_name != 'schedule'")
+        self.assertEqual(job["runs-on"], "${{ matrix.os }}")
+        self.assertEqual(job["timeout-minutes"], 25)
+        self.assertIs(job["strategy"]["fail-fast"], False)
+        self.assertEqual(job["strategy"]["matrix"], {
+            "os": ["ubuntu-latest", "macos-latest"],
+            "shard": [1, 2],
+        })
+        steps = job["steps"]
+        self.assertEqual(len(steps), 6)
+        self.assertEqual(steps[0]["uses"].split("@")[0], "actions/checkout")
+        self.assertEqual(steps[0]["with"], {"path": "plugin", "persist-credentials": False})
+        self.assertEqual(steps[1]["uses"].split("@")[0], "actions/checkout")
+        self.assertEqual(steps[1]["with"], {"repository": "NousResearch/hermes-agent", "ref": HERMES_COMMIT,
+                                            "path": "hermes-agent", "persist-credentials": False})
+        self.assertEqual(steps[2]["uses"].split("@")[0], "actions/setup-python")
+        self.assertEqual(steps[2]["with"], {"python-version": "3.12"})
+        for step in steps[3:]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("uses", step)
+                self.assertEqual(step.get("working-directory"), "plugin")
+        self.assertEqual(run_lines(steps[3]), VIBE_VENV)
+        self.assertEqual(run_lines(steps[4]), [HERMES_TARGET])
+        self.assertEqual(run_lines(steps[5]), FRESH_HOMES + [CONTRACT_GATE])
+
+    def test_contract_shards_partition_all_files(self):
+        _, data = load()
+        run_step = data["jobs"]["contract"]["steps"][5]
+        gate = run_lines(run_step)[-1]
+        match = re.search(r"-B -c '(.+)' \"\$\{\{ matrix\.shard \}\}\"$", gate)
+        self.assertIsNotNone(match)
+        select_code = match.group(1).split("; loader =", 1)[0]
+        probe = f"{select_code}; import json; print(json.dumps([p.name for p in files]))"
+        shards = {}
+        for shard in (1, 2):
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", probe, str(shard)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            lines = proc.stdout.splitlines()
+            self.assertIn(f"Shard {shard} files:", lines[0])
+            names = json.loads(lines[-1])
+            self.assertGreater(len(names), 0)
+            self.assertEqual(len(names), len(set(names)))
+            shards[shard] = set(names)
+        self.assertTrue(shards[1].isdisjoint(shards[2]))
+        expected = {p.name for p in (ROOT / "tests_contract").glob("test_*.py")}
+        self.assertEqual(shards[1] | shards[2], expected)
 
     def test_nightly_job(self):
         _, data = load()

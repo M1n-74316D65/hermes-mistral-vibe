@@ -78,13 +78,15 @@ jobs:
           export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
           mkdir "$HERMES_HOME" "$VIBE_HOME"
           PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m unittest discover -s tests_hermes -p 'test_*.py' -v
-      - name: Contract tests (real Vibe 3.2.8, local fake Mistral server)
+      - name: Validate plugins
         working-directory: plugin
         run: |
           T="$(mktemp -d)"
           export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
           mkdir "$HERMES_HOME" "$VIBE_HOME"
-          PYTHONPATH=.:$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -m unittest discover -s tests_contract -p 'test_*.py' -v
+          PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m hermes_cli.main plugins validate "$PWD"
+          PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m hermes_cli.main plugins validate "$PWD/voice"
+          PYTHONPATH=$GITHUB_WORKSPACE/hermes-agent $GITHUB_WORKSPACE/hermes-agent/.venv/bin/python -B -m hermes_cli.main plugins validate "$PWD/extras"
       - name: Lint
         working-directory: plugin
         run: |
@@ -93,6 +95,48 @@ jobs:
       - name: Launcher syntax
         working-directory: plugin
         run: /bin/sh -n vibe-acp-local
+
+  contract:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        shard: [1, 2]
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - name: Check out Hermes Agent v1.0.8
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: a6a705983d77be85fa50121eb5f7768f4f6c321d
+          path: hermes-agent
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Vibe venv (hashed Vibe 3.2.8)
+        working-directory: plugin
+        run: |
+          python3.12 -m venv .venv-vibe
+          .venv-vibe/bin/python -m pip install --require-hashes -r ci/requirements-vibe.txt
+      - name: Hermes target
+        working-directory: plugin
+        run: test "$(git -C "$GITHUB_WORKSPACE/hermes-agent" rev-parse HEAD)" = a6a705983d77be85fa50121eb5f7768f4f6c321d
+      - name: Contract tests (real Vibe 3.2.8, local fake Mistral server)
+        working-directory: plugin
+        run: |
+          T="$(mktemp -d)"
+          export HERMES_HOME="$T/hermes-home" VIBE_HOME="$T/vibe-home" VIBE_TEST_DISABLE_KEYRING=1
+          mkdir "$HERMES_HOME" "$VIBE_HOME"
+          PYTHONPATH=.:tests_contract:$GITHUB_WORKSPACE/hermes-agent .venv-vibe/bin/python -B -c 'import pathlib, sys, unittest; shard = int(sys.argv[1]); files = [p for i, p in enumerate(sorted(pathlib.Path("tests_contract").glob("test_*.py"))) if i % 2 == shard - 1]; assert files, "empty shard"; print("Shard", shard, "files:", [p.name for p in files]); loader = unittest.TestLoader(); suite = unittest.TestSuite(loader.loadTestsFromName(p.stem) for p in files); res = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if res.wasSuccessful() else 1)' "${{ matrix.shard }}"
 
   nightly-latest-vibe:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
