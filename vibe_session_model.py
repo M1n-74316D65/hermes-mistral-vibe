@@ -35,6 +35,12 @@ REQUIRED_SYMBOLS = (
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
     "mistralai.client.errors:MistralError",
     "httpx2:TransportError",
+    "mistralai.client:Mistral",
+    "mistralai.client.utils.retries:BackoffStrategy",
+    "mistralai.client.utils.retries:RetryConfig",
+    "vibe.utils.http:VibeAsyncHTTPClient",
+    "vibe.utils.http:build_ssl_context",
+    "vibe.utils.http:get_user_agent",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 # The exit status of this file run as a script when main() refuses to start Vibe: the plugin reports it to Hermes

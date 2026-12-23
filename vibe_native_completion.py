@@ -5,11 +5,24 @@ import binascii
 import json
 import math
 import re
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 METHOD = "hermes/v1/complete"
 MODELS_METHOD = "hermes/v1/models"
+TTS_METHOD = "hermes/v1/tts"
+STT_METHOD = "hermes/v1/stt"
+
+VALID_TTS_FORMATS = frozenset({"mp3", "wav", "opus", "flac", "pcm"})
+MAX_TTS_TEXT_CHARS = 10_000
+MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024
+MAX_STT_AUDIO_B64_BYTES = 34 * 1024 * 1024
+DEFAULT_TTS_MODEL = "voxtral-mini-tts-latest"
+DEFAULT_TTS_VOICE = "gb_jane_neutral"
+DEFAULT_STT_MODEL = "voxtral-mini-latest"
+DEFAULT_AUDIO_TIMEOUT = 120.0
+DEFAULT_MISTRAL_SERVER_URL = "https://api.mistral.ai"
 
 _timeout = asyncio.timeout  # tests replace this; every timeout of the extension goes through it
 DEFAULT_TIMEOUTS = (120.0, 35.0, 120.0)
@@ -18,6 +31,11 @@ ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image
 MAX_IMAGE_B64_BYTES = 20 * 1024 * 1024
 _DATA_IMAGE_RE = re.compile(r"^data:([a-z0-9.+-]+/[a-z0-9.+-]+);base64,(.+)\Z", re.IGNORECASE | re.DOTALL)
 _ASCII_WS = str.maketrans("", "", " \t\r\n")
+_AUDIO_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}\Z")
+_AUDIO_FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
+_AUDIO_LANG_RE = re.compile(r"^[A-Za-z0-9_-]{2,16}\Z")
+_ASR_PREFIX_RE = re.compile(r"^language\s+\S+\s+<asr_text>\s*", re.IGNORECASE)
+_VERSION_PATH_RE = re.compile(r"/v\d+(?:/.*)?\Z", re.IGNORECASE)
 # r13b B10: the reasoning word Hermes sends -> the per-call route copy's request_thinking. Every value is a word
 # Vibe 3.2.7 fits to a level the model offers (`lowest`: off where the model can stop, else its lowest level).
 REQUEST_THINKING = {"none": "lowest", "minimal": "low", "low": "low", "medium": "medium", "high": "high",
@@ -241,6 +259,140 @@ def _failure(status, text):
             "code": None if code is None else _cut(str(code))}
 
 
+def _validate_optional_audio_id(value, label):
+    """Return validated optional model/voice identifier or raise static ValueError."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _AUDIO_ID_RE.fullmatch(value):
+        raise ValueError(f"Invalid {label}")
+    return value
+
+
+def _validate_audio_timeout(value):
+    """Return bounded finite timeout float in [1, 3600], defaulting to 120.0."""
+    if value is None:
+        return DEFAULT_AUDIO_TIMEOUT
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 1 <= value <= 3600 and math.isfinite(value)):
+        return float(value)
+    raise ValueError("Invalid audio timeout")
+
+
+def validate_tts_params(params):
+    """Validate hermes/v1/tts request params without echoing untrusted payloads."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid TTS request parameters")
+    text = params.get("text")
+    if not isinstance(text, str):
+        raise ValueError("Invalid TTS text")
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("TTS text must not be empty")
+    if len(text) > MAX_TTS_TEXT_CHARS:
+        raise ValueError("TTS text exceeds maximum length")
+    fmt = params.get("format")
+    if fmt is None:
+        fmt = "mp3"
+    elif isinstance(fmt, str):
+        fmt = fmt.lower()
+    else:
+        raise ValueError("Invalid TTS audio format")
+    if fmt not in VALID_TTS_FORMATS:
+        raise ValueError("Unsupported TTS audio format")
+    return {
+        "text": stripped,
+        "model": _validate_optional_audio_id(params.get("model"), "TTS model"),
+        "voice": _validate_optional_audio_id(params.get("voice"), "TTS voice"),
+        "format": fmt,
+        "timeout": _validate_audio_timeout(params.get("timeout")),
+    }
+
+
+def validate_stt_params(params):
+    """Validate hermes/v1/stt request params without echoing base64 or filenames."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid STT request parameters")
+    raw_b64 = params.get("audioBase64")
+    if not isinstance(raw_b64, str):
+        raise ValueError("Invalid STT audio data")
+    cleaned = raw_b64.translate(_ASCII_WS)
+    if not cleaned:
+        raise ValueError("Empty STT audio data")
+    if len(cleaned) > MAX_STT_AUDIO_B64_BYTES:
+        raise ValueError("STT audio data exceeds maximum size")
+    try:
+        audio_bytes = base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("Invalid base64 STT audio data") from None
+    if not audio_bytes:
+        raise ValueError("Empty STT audio data")
+    if len(audio_bytes) > MAX_STT_AUDIO_BYTES:
+        raise ValueError("STT audio exceeds maximum size")
+    raw_name = params.get("fileName")
+    file_name = "audio.ogg"
+    if isinstance(raw_name, str):
+        base = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
+        if base not in (".", "..") and _AUDIO_FILE_NAME_RE.fullmatch(base):
+            file_name = base
+    raw_lang = params.get("language")
+    if raw_lang is None:
+        language = None
+    elif isinstance(raw_lang, str) and _AUDIO_LANG_RE.fullmatch(raw_lang):
+        language = raw_lang
+    else:
+        raise ValueError("Invalid STT language")
+    return {
+        "audio_bytes": audio_bytes,
+        "file_name": file_name,
+        "model": _validate_optional_audio_id(params.get("model"), "STT model"),
+        "language": language,
+        "timeout": _validate_audio_timeout(params.get("timeout")),
+    }
+
+
+def _normalize_http_url(raw):
+    """Return stripped http(s) URL without trailing slashes, else None."""
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.strip().rstrip("/")
+    if not candidate or any(ch in candidate for ch in "\r\n\t "):
+        return None
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return candidate
+
+
+def _safe_chain(root, *attrs):
+    obj = root
+    for name in attrs:
+        if obj is None:
+            return None
+        obj = getattr(obj, name, None)
+    return obj
+
+
+def audio_server_url(config, session):
+    """Resolve Mistral audio server_url from custom speech api_base, else config.base_url without /vN."""
+    speech_raw = _safe_chain(session, "app_server", "resources", "config", "current", "speech", "provider", "api_base")
+    speech_base = _normalize_http_url(speech_raw)
+    if speech_base is not None and speech_base.lower() != DEFAULT_MISTRAL_SERVER_URL:
+        return speech_base
+    cfg_base = _normalize_http_url(getattr(config, "base_url", None))
+    if cfg_base is not None:
+        parsed = urlsplit(cfg_base)
+        path = _VERSION_PATH_RE.sub("", parsed.path).rstrip("/")
+        return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+    return DEFAULT_MISTRAL_SERVER_URL
+
+
+def strip_asr_prefix(text):
+    """Strip optional leading Voxtral 'language <lang> <asr_text> ' marker."""
+    if not isinstance(text, str):
+        return text
+    return _ASR_PREFIX_RE.sub("", text, count=1)
+
+
 def install(agent_class):
     """Hook F: Hermes' completions run on the session's own Vibe 3.2.7 unified runtime."""
     import dataclasses
@@ -252,7 +404,9 @@ def install(agent_class):
     import pydantic
     from acp import RequestError
     from acp.schema import AgentMessageChunk, AgentThoughtChunk, TextContentBlock
+    from mistralai.client import Mistral
     from mistralai.client.errors import MistralError
+    from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
     from mistralai_vibe_local_harness.protocol import (
         RustCompletionResultToolCallPart,
         RustImageContentBlock,
@@ -266,6 +420,7 @@ def install(agent_class):
     from mistralai_vibe_local_harness.vibe.adapters.mistral import ProviderStreamError, execute_mistral_completion
     from vibe.acp.exceptions import InvalidRequestError
     from vibe.app_server._unified_harness_backend_adapter import UnifiedHarnessBackendAdapter
+    from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context, get_user_agent
 
     RUNTIME_ERROR = "Hermes native completion requires Vibe's unified session runtime"
 
@@ -647,6 +802,166 @@ def install(agent_class):
             })
         return {"models": rows}
 
+    async def _run_mistral_audio(agent, params, timeout, call_fn):
+        session = agent._get_session(params.get("sessionId"))
+        adapter = _ADAPTERS.get(session.id)
+        if adapter is None:
+            raise InvalidRequestError(RUNTIME_ERROR)
+        config = _attr(adapter, "_adapter_config")
+        if not (dataclasses.is_dataclass(config) and not isinstance(config, type)):
+            raise InvalidRequestError(RUNTIME_ERROR)
+        if _attr(config, "backend") != "mistral":
+            raise InvalidRequestError("Hermes audio requires Vibe's Mistral backend")
+        server_url = audio_server_url(config, session)
+        no_retry = RetryConfig(
+            strategy="none",
+            backoff=BackoffStrategy(0, 0, 0, 0),
+            retry_connection_errors=False,
+        )
+
+        async def invoke_once(snapshot):
+            headers = {"user-agent": get_user_agent("mistral"), **dict(_attr(snapshot, "headers"))}
+            follow_redirects = _attr(snapshot, "follow_redirects")
+            async with VibeAsyncHTTPClient(
+                verify=build_ssl_context(),
+                follow_redirects=follow_redirects,
+                timeout=httpx2.Timeout(timeout),
+            ) as http_client:
+                client = Mistral(
+                    api_key="",
+                    server_url=server_url,
+                    async_client=http_client,
+                    retry_config=no_retry,
+                    timeout_ms=int(timeout * 1000),
+                )
+                return await call_fn(client, headers, session, config)
+
+        async def attempt():
+            credentials = _attr(config, "credentials")
+            credential = await _attr(credentials, "resolve")()
+            if isinstance(credential, ProviderAuthRequired):
+                raise _AuthRequired(credential)
+            try:
+                return await invoke_once(credential)
+            except MistralError as exc:
+                if getattr(exc, "status_code", None) != 401:
+                    raise
+                await _attr(credentials, "reject")(
+                    observed_revision=_attr(credential, "revision"), reason="http_unauthorized")
+                second = await _attr(credentials, "resolve")()
+                if isinstance(second, ProviderAuthRequired):
+                    raise exc
+                if _attr(second, "revision") == _attr(credential, "revision"):
+                    raise exc
+                return await invoke_once(second)
+
+        try:
+            async with _timeout(timeout) as watchdog:
+                return await attempt()
+        except httpx2.TransportError as exc:
+            raise RequestError.internal_error(
+                {"details": "Network error",
+                 "backend": {"status": None, "message": "Network error", "type": None, "code": None}}
+            ) from exc
+        except TimeoutError as exc:
+            if not watchdog.expired():
+                raise
+            error = InvalidRequestError(f"Mistral Vibe sent no audio response for {timeout:g} seconds")
+            error.data = {"timeout": "total", "seconds": timeout}
+            raise error from exc
+        except _AuthRequired as exc:
+            raise RequestError.internal_error(
+                {"details": "Mistral Vibe sign-in required",
+                 "backend": {"status": 401, "message": "Mistral Vibe sign-in required",
+                             "type": "vibe_auth_required",
+                             "code": _cut(getattr(exc.required, "reason", None))}})
+        except MistralError as exc:
+            status = getattr(exc, "status_code", None)
+            if not (isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599):
+                raise
+            raise RequestError.internal_error(
+                {"details": "Mistral API error", "backend": backend_failure(exc, MistralError)}
+            ) from exc
+
+    async def synthesize_speech(agent, params):
+        try:
+            req = validate_tts_params(params)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+        async def call_tts(client, headers, session, config):
+            speech_model = _safe_chain(session, "app_server", "resources", "config", "current", "speech", "model")
+            default_model = getattr(speech_model, "name", None)
+            default_voice = getattr(speech_model, "voice", None)
+            fallback_model = (default_model if isinstance(default_model, str) and _AUDIO_ID_RE.fullmatch(default_model)
+                              else DEFAULT_TTS_MODEL)
+            fallback_voice = (default_voice if isinstance(default_voice, str) and _AUDIO_ID_RE.fullmatch(default_voice)
+                              else DEFAULT_TTS_VOICE)
+            model = req["model"] or fallback_model
+            voice = req["voice"] or fallback_voice
+            response = await client.audio.speech.complete_async(
+                model=model,
+                input=req["text"],
+                voice_id=voice,
+                response_format=req["format"],
+                http_headers=headers,
+                timeout_ms=int(req["timeout"] * 1000),
+            )
+            audio_b64 = getattr(response, "audio_data", None)
+            if not isinstance(audio_b64, str):
+                raise RuntimeError("Invalid TTS audio response")
+            cleaned = audio_b64.translate(_ASCII_WS)
+            if not cleaned:
+                raise RuntimeError("Empty TTS audio response")
+            try:
+                decoded = base64.b64decode(cleaned, validate=True)
+            except (binascii.Error, ValueError):
+                raise RuntimeError("Invalid TTS audio response") from None
+            if not decoded:
+                raise RuntimeError("Empty TTS audio response")
+            return {"audioBase64": cleaned, "format": req["format"], "model": model, "voice": voice}
+
+        return await _run_mistral_audio(agent, params, req["timeout"], call_tts)
+
+    async def transcribe_audio_rpc(agent, params):
+        try:
+            req = validate_stt_params(params)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+        async def call_stt(client, headers, session, config):
+            stt_model = _safe_chain(
+                session, "app_server", "resources", "config", "current", "transcription", "model")
+            default_model = getattr(stt_model, "name", None)
+            if (isinstance(default_model, str) and _AUDIO_ID_RE.fullmatch(default_model)
+                    and "realtime" not in default_model.lower()):
+                fallback_model = default_model
+            else:
+                fallback_model = DEFAULT_STT_MODEL
+            model = req["model"] or fallback_model
+            kwargs = {
+                "model": model,
+                "file": {"file_name": req["file_name"], "content": req["audio_bytes"]},
+            }
+            if req["language"] is not None:
+                kwargs["language"] = req["language"]
+            response = await client.audio.transcriptions.complete_async(
+                **kwargs,
+                http_headers=headers,
+                timeout_ms=int(req["timeout"] * 1000),
+            )
+            text = getattr(response, "text", None)
+            if not isinstance(text, str):
+                raise RuntimeError("Invalid STT transcription response")
+            language = getattr(response, "language", None)
+            return {
+                "text": strip_asr_prefix(text),
+                "model": model,
+                "language": language if isinstance(language, str) else None,
+            }
+
+        return await _run_mistral_audio(agent, params, req["timeout"], call_stt)
+
     async def extension(self, method, params):
         if method == MODELS_METHOD:
             try:
@@ -656,6 +971,22 @@ def install(agent_class):
             except Exception as exc:
                 raise RequestError.internal_error(
                     {"details": f"Hermes model listing failed ({type(exc).__name__})"}) from exc
+        if method == TTS_METHOD:
+            try:
+                return await synthesize_speech(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes TTS failed ({type(exc).__name__})"}) from exc
+        if method == STT_METHOD:
+            try:
+                return await transcribe_audio_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes STT failed ({type(exc).__name__})"}) from exc
         if method != METHOD:
             if original_extension is None:
                 raise RequestError.method_not_found(f"_{method}")

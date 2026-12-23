@@ -32,12 +32,19 @@ REQUIRED = (
     "mistralai_vibe_local_harness.protocol:RustCompletionResultToolCallPart",
     "mistralai.client.errors:MistralError",
     "httpx2:TransportError",
+    "mistralai.client:Mistral",
+    "mistralai.client.utils.retries:BackoffStrategy",
+    "mistralai.client.utils.retries:RetryConfig",
+    "vibe.utils.http:VibeAsyncHTTPClient",
+    "vibe.utils.http:build_ssl_context",
+    "vibe.utils.http:get_user_agent",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
     "vibe.app_server._unified_harness_backend_adapter", "mistralai_vibe_local_harness.vibe",
     "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
-    "mistralai.client.errors", "httpx2",
+    "mistralai.client.errors", "httpx2", "mistralai.client", "mistralai.client.utils.retries",
+    "vibe.utils.http",
 )
 # The modules main() itself imports (no other Vibe module): mocked by launch().
 MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
@@ -184,14 +191,14 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
-        self.assertEqual(len(REQUIRED), 23)
+        self.assertEqual(len(REQUIRED), 29)
         self.assertIs(vibe_session_model.import_module, importlib.import_module)
 
     def test_all_present(self):
         fake = build_import()
         self.assertEqual(probe(fake), [])
         self.assertEqual(sorted(set(fake.calls)), sorted(REQUIRED_MODULES))
-        self.assertEqual(len(REQUIRED_MODULES), 11)
+        self.assertEqual(len(REQUIRED_MODULES), 14)
 
     def test_missing_module_lists_its_entries(self):
         fake = build_import(errors={"acp.schema": ImportError("gone")})
