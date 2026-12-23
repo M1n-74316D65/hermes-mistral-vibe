@@ -24,6 +24,7 @@ What the fork changes:
 - Initializes each warm worker process once, recovers once with a cold worker when a reused worker dies on `session/new`, keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.
 - Adds contract tests that run the real Vibe 3.2.8 wheel against a local fake Mistral server, and a GitHub Actions workflow.
 - Adds `_hermes/v1/tts` and `_hermes/v1/stt` audio extensions on the local Vibe session and ships the standalone `mistral-acp-voice` companion plugin under `voice/` for Voxtral TTS and STT (see Voice (TTS and STT) below).
+- Adds `_hermes/v1/web_search`, `_hermes/v1/ocr`, and `_hermes/v1/status` extensions on the local Vibe session and ships the standalone `mistral-acp-extras` companion plugin under `extras/` for web search, OCR, and Vibe status and quota reporting (see Extras (Web Search, OCR and Vibe Status) below).
 
 Status and known limits:
 
@@ -68,7 +69,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 29 of 29 present
+OK   internals: 34 of 34 present
 OK   sign-in: authenticated (os_keyring)
 ```
 
@@ -92,7 +93,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 29 of 29 present
+OK   internals: 34 of 34 present
 INFO sign-in-url: https://…
 INFO sign-in-code: ABCD-EFGH
 INFO sign-in-expires: 2026-12-19T14:25:47Z
@@ -111,7 +112,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (plugin default)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 29 of 29 present
+OK   internals: 34 of 34 present
 OK   sign-out: signed out
 ```
 
@@ -200,6 +201,34 @@ Supported formats and limits:
 - **Profile isolation**: hosted, foreign-profile, and unbound multiplex requests report `is_available() == False` and fail closed rather than touching the launch user's Vibe session.
 
 **Billing caveat:** Mistral does not guarantee whether Voxtral TTS/STT requests sent through the local Vibe session draw from the Vibe allowance or the API allowance. Verify empirically on your account before relying on a subscription allowance.
+
+## Extras (Web Search, OCR and Vibe Status)
+
+Like voice support, web search, OCR, and Vibe status/quota reporting ship as a separate `kind: standalone` companion plugin in `extras/` (`mistral-acp-extras`), keeping `voice/` independent. It reuses the local authenticated Mistral Vibe session via `_hermes/v1/web_search`, `_hermes/v1/ocr`, and `_hermes/v1/status`, and enforces the same fail-closed local launch profile guard (`pool_home()`).
+
+Install the companion plugin alongside `mistral-acp`:
+
+```sh
+hermes plugins install M1n-74316D65/hermes-mistral-vibe#extras --enable
+```
+
+Configure `config.yaml` to select `mistral-acp` for web search:
+
+```yaml
+web:
+  search_backend: mistral-acp
+  keyless_rescue: false  # recommended for strict fail-closed behavior
+```
+
+Features, limits, and configuration:
+
+- **Web Search (`web.search_backend: mistral-acp`)**: calls `POST /v1/conversations` via Vibe's sign-in with a verified `tool.execution` requirement and bidi/control sanitization on results. Hermes 1.0.8 defaults `web.keyless_rescue: true`, so operators wanting strict fail-closed behavior without anonymous keyless-ring fallback should set `web.keyless_rescue: false`.
+- **OCR (`mistral_ocr` tool)**: extracts Markdown, tables, headers, and footers from local PDFs and images (up to 25 MiB, magic-byte MIME detection) or public `https://` URLs via `mistral-ocr-latest`. Rejects `http://`, `file://`, `data:`, userinfo, `localhost`, and private, link-local, or CGNAT IP addresses.
+- **Vibe Status and Quota (`/vibe-status [quota|models|doctor]` and `hermes vibe-status [--json] [--no-billing] [--models] [--doctor]`)**: reads `/v1/billing/subscription` and `/v1/billing/budget` directly without mutating Vibe config or exposing `api_key.preview`, and degrades gracefully on HTTP 403/404 and signed-out state.
+- **Config toggles (`extras/plugin.yaml` `config_schema`)**: `enable_web_search`, `enable_ocr`, and `enable_status` (all default to `true`).
+- **Profile isolation**: hosted, foreign-profile, and unbound multiplex requests fail closed rather than touching the launch user's Vibe session.
+
+**Billing caveat:** As with LLM and voice, Mistral does not guarantee whether web search and OCR requests sent through the local Vibe session draw from the Vibe allowance or the API allowance. Measure empirically on your account before relying on a subscription allowance.
 
 ## Development
 

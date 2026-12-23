@@ -143,7 +143,7 @@ class ContractModelsTest(ModelsContractCase):
         self.assertTrue(lines[2].startswith(PYTHON_PREFIX))
         self.assertEqual(os.path.realpath(lines[2][len(PYTHON_PREFIX):]), os.path.realpath(sys.executable))
         self.assertEqual(lines[3], "OK   vibe-version: 3.2.8 (validated)")
-        self.assertEqual(lines[4], "OK   internals: 29 of 29 present")
+        self.assertEqual(lines[4], "OK   internals: 34 of 34 present")
         self.assertEqual(lines[5], SIGNED_IN)
         self.assertNotIn(KEY, result.stdout)
         self.start_launcher(["--hermes-native"], env)

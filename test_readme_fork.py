@@ -27,6 +27,7 @@ ABOUT = (
     "- Initializes each warm worker process once, recovers once with a cold worker when a reused worker dies on `session/new`, keeps one cache affinity per Hermes conversation, closes each Vibe session at the end of its turn, replaces a warm process after 500 turns, and logs one usage line per successful model call.\n"
     "- Adds contract tests that run the real Vibe 3.2.8 wheel against a local fake Mistral server, and a GitHub Actions workflow.\n"
     "- Adds `_hermes/v1/tts` and `_hermes/v1/stt` audio extensions on the local Vibe session and ships the standalone `mistral-acp-voice` companion plugin under `voice/` for Voxtral TTS and STT (see Voice (TTS and STT) below).\n"
+    "- Adds `_hermes/v1/web_search`, `_hermes/v1/ocr`, and `_hermes/v1/status` extensions on the local Vibe session and ships the standalone `mistral-acp-extras` companion plugin under `extras/` for web search, OCR, and Vibe status and quota reporting (see Extras (Web Search, OCR and Vibe Status) below).\n"
     "\n"
     "Status and known limits:\n"
     "\n"
@@ -56,6 +57,7 @@ HEADINGS = [
     "## Timeouts",
     "## Errors",
     "## Voice (TTS and STT)",
+    "## Extras (Web Search, OCR and Vibe Status)",
     "## Development",
 ]
 
