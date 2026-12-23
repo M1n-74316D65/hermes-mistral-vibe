@@ -145,6 +145,19 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
         self.assertNotIn("mistral-acp-voice", names)
         self.assertNotIn(PLUGIN_ID, names)
 
+    def test_all_three_manifests_aligned(self):
+        from hermes_cli.plugins_manifest import parse_manifest_file, requires_hermes_error
+
+        for plugin_dir in (ROOT, ROOT / "voice", EXTRAS_DIR):
+            manifest_path = plugin_dir / "plugin.yaml"
+            with self.subTest(manifest=str(manifest_path.relative_to(ROOT))):
+                with self.assertNoLogs("hermes_cli.plugins", level="WARNING"):
+                    manifest = parse_manifest_file(manifest_path, plugin_dir, "user", "")
+                self.assertIsNotNone(manifest)
+                self.assertEqual(manifest.version, "1.3.0")
+                self.assertEqual(manifest.requires_hermes, ">=1.0.0")
+                self.assertIsNone(requires_hermes_error(manifest))
+
     def test_plugin_manager_registers_all_surfaces_and_honors_toggles(self):
         manager, _, web_reg, tool_reg, _ = self._load_extras_via_manager(label="all-on")
         self.assertIsNotNone(web_reg.get_provider("mistral-acp"))
