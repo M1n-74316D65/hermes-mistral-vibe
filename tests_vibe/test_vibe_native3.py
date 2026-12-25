@@ -1241,20 +1241,37 @@ class VibeNative3Test(unittest.TestCase):
                 "type": "json_schema",
                 "json_schema": {"name": "answer", "schema": schema, "description": "desc", "strict": True},
             }
+
+            async def call_and_check_reset(params, *, expect_exc=None):
+                with patch.object(VNC, "_timeout", no_timeout):
+                    if expect_exc is None:
+                        await wrap_agent.ext_method(METHOD, {
+                            "sessionId": "s1",
+                            "messages": [{"role": "user", "content": "hi"}],
+                            **params,
+                        })
+                    else:
+                        with self.assertRaises(expect_exc):
+                            await wrap_agent.ext_method(METHOD, {
+                                "sessionId": "s1",
+                                "messages": [{"role": "user", "content": "hi"}],
+                                **params,
+                            })
+                    self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
+
             for stream in (False, True):
                 with self.subTest(stream=stream, case="all options forwarded"):
                     seen.clear()
                     stop_list = ["END", "STOP"]
-                    self.call(
-                        agent=wrap_agent,
-                        stream=stream,
-                        tools=[READ_FILE_TOOL],
-                        toolChoice="required",
-                        responseFormat=rf_schema,
-                        topP=0.5,
-                        stop=stop_list,
-                        parallelToolCalls=False,
-                    )
+                    asyncio.run(call_and_check_reset({
+                        "stream": stream,
+                        "tools": [READ_FILE_TOOL],
+                        "toolChoice": "required",
+                        "responseFormat": rf_schema,
+                        "topP": 0.5,
+                        "stop": stop_list,
+                        "parallelToolCalls": False,
+                    }))
                     self.assertEqual(len(seen), 1)
                     kind, kw = seen[0]
                     self.assertEqual(kind, "stream" if stream else "complete")
@@ -1264,7 +1281,6 @@ class VibeNative3Test(unittest.TestCase):
                     self.assertEqual(kw["stop"], ["END", "STOP"])
                     self.assertIsNot(kw["stop"], stop_list)
                     self.assertIs(kw["parallel_tool_calls"], False)
-                    self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
 
                 with self.subTest(stream=stream, case="json_object and string stop"):
                     seen.clear()
@@ -1311,10 +1327,29 @@ class VibeNative3Test(unittest.TestCase):
             with self.subTest(case="ContextVar resets on exception"):
                 seen.clear()
                 fail_next = True
-                with self.assertRaises(RequestError):
-                    self.call(agent=wrap_agent, stream=False, responseFormat={"type": "json_object"})
-                fail_next = False
-                self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
+                try:
+                    asyncio.run(call_and_check_reset(
+                        {"stream": False, "responseFormat": {"type": "json_object"}},
+                        expect_exc=RequestError,
+                    ))
+                finally:
+                    fail_next = False
+
+            with self.subTest(case="ContextVar resets on cancellation"):
+                seen.clear()
+
+                async def cancel_complete(chat_self, *args, **kwargs):
+                    raise asyncio.CancelledError()
+
+                async def run_cancel():
+                    with patch.object(chat_cls, "complete_async", cancel_complete):
+                        VNC.install(WrapAgent)
+                        await call_and_check_reset(
+                            {"stream": False, "responseFormat": {"type": "json_object"}},
+                            expect_exc=asyncio.CancelledError,
+                        )
+
+                asyncio.run(run_cancel())
 
     def test_chat_kwarg_wrapper_concurrent_isolation(self):
         """Task 3: concurrent asyncio.gather calls keep _CHAT_EXTRA_KWARGS isolated per task."""
@@ -1355,9 +1390,14 @@ class VibeNative3Test(unittest.TestCase):
                 conc_agent.sessions = {"s1": SimpleNamespace(id="s1")}
                 conc_agent.client = self.agent.client
                 rf_b = {"type": "json_schema", "json_schema": {"name": "b", "schema": {"type": "object"}}}
+
+                async def run_one(params):
+                    await conc_agent.ext_method(METHOD, params)
+                    self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
+
                 with patch.object(VNC, "_timeout", no_timeout):
                     await asyncio.wait_for(asyncio.gather(
-                        conc_agent.ext_method(METHOD, {
+                        run_one({
                             "sessionId": "s1",
                             "messages": [{"role": "user", "content": "one"}],
                             "tools": [READ_FILE_TOOL],
@@ -1367,7 +1407,7 @@ class VibeNative3Test(unittest.TestCase):
                             "stop": ["A"],
                             "parallelToolCalls": True,
                         }),
-                        conc_agent.ext_method(METHOD, {
+                        run_one({
                             "sessionId": "s1",
                             "messages": [{"role": "user", "content": "two"}],
                             "tools": [READ_FILE_TOOL],
@@ -1378,6 +1418,7 @@ class VibeNative3Test(unittest.TestCase):
                             "parallelToolCalls": False,
                         }),
                     ), 10.0)
+                self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
 
         asyncio.run(main())
         self.assertEqual(len(observed), 2)
@@ -1393,7 +1434,6 @@ class VibeNative3Test(unittest.TestCase):
                          {"type": "json_schema", "json_schema": {"name": "b", "schema": {"type": "object"}}})
         self.assertEqual(by_stop[("B",)]["top_p"], 0.9)
         self.assertIs(by_stop[("B",)]["parallel_tool_calls"], False)
-        self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
 
     def test_secrets_never_leave(self):
         """N6 threat model: no marker reaches an answer, stderr, a log record or VIBE_HOME."""
