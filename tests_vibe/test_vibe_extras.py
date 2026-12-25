@@ -1283,8 +1283,9 @@ class VibeWebFetchTest(unittest.TestCase):
         Adapter.__init__ = self.orig_init
         Adapter._start_mcp_discovery = self.orig_mcp
 
-    def _make_patched_agent(self, session, *, run_web_fetch_fn=None, resolved_cfg_fn=None):
+    def _make_patched_agent(self, session, *, run_web_fetch_fn=None, resolved_cfg_fn=None, ssl_ctx_fn=None):
         web_fetch_mod = importlib.import_module("vibe.app_server.web_tools._web_fetch")
+        http_mod = importlib.import_module("vibe.utils.http")
 
         class PatchedAgent(VibeAcpAgent):
             async def ext_method(self, method, params):
@@ -1305,6 +1306,8 @@ class VibeWebFetchTest(unittest.TestCase):
             patches.append(patch.object(web_fetch_mod, "run_web_fetch", run_web_fetch_fn))
         if resolved_cfg_fn is not None:
             patches.append(patch.object(web_fetch_mod, "resolved_web_fetch_config", resolved_cfg_fn))
+        if ssl_ctx_fn is not None:
+            patches.append(patch.object(http_mod, "build_ssl_context", ssl_ctx_fn))
         for p in patches:
             p.start()
         try:
@@ -1404,12 +1407,15 @@ class VibeWebFetchTest(unittest.TestCase):
     def test_run_web_fetch_rpc_titles_errors_concurrency_and_strict_config(self):
         web_fetch_mod = importlib.import_module("vibe.app_server.web_tools._web_fetch")
         web_fetch_types = importlib.import_module("vibe.core.tools.builtins.web_fetch")
+        http_mod = importlib.import_module("vibe.utils.http")
         WebFetchError = web_fetch_mod.WebFetchError
         WebFetchResult = web_fetch_types.WebFetchResult
         real_resolve_cfg = web_fetch_mod.resolved_web_fetch_config
+        real_ssl_ctx = http_mod.build_ssl_context
 
         session = make_session()
         seen_overrides = []
+        seen_ssl_calls = []
         seen_args = []
         active = 0
         max_active = 0
@@ -1417,6 +1423,10 @@ class VibeWebFetchTest(unittest.TestCase):
         def spy_resolve_cfg(overrides):
             seen_overrides.append(dict(overrides))
             return real_resolve_cfg(overrides)
+
+        def spy_ssl_ctx(*args, **kwargs):
+            seen_ssl_calls.append((args, kwargs))
+            return real_ssl_ctx(*args, **kwargs)
 
         async def fake_fetch(args, *, config, dns_resolver=None, ssl_context=None, http_transport=None):
             nonlocal active, max_active
@@ -1447,6 +1457,14 @@ class VibeWebFetchTest(unittest.TestCase):
                     raise WebFetchError("The requested page was not found (HTTP 404).")
                 if args.url.endswith("/503"):
                     raise WebFetchError("The remote server is temporarily unavailable (HTTP 503).")
+                if args.url.endswith("/proxy407"):
+                    raise WebFetchError("Proxy error while fetching URL: HTTP 407 Proxy Authentication Required")
+                if args.url.endswith("/proxy502"):
+                    raise WebFetchError("Proxy error while fetching URL: status 502 Bad Gateway")
+                if args.url.endswith("/reqtimeout"):
+                    raise WebFetchError("Request timed out after 30 seconds.")
+                if args.url.endswith("/redir"):
+                    raise WebFetchError("Redirect target rejected: InvalidURL http://secret-redir.corp/HTTP 403")
                 if args.url.endswith("/ssrf"):
                     raise WebFetchError("Access to private host 10.20.30.40 is blocked by policy.")
                 if args.url.endswith("/dns"):
@@ -1468,6 +1486,7 @@ class VibeWebFetchTest(unittest.TestCase):
             session,
             run_web_fetch_fn=fake_fetch,
             resolved_cfg_fn=spy_resolve_cfg,
+            ssl_ctx_fn=spy_ssl_ctx,
         )
         urls = [
             "https://example.com/html",
@@ -1475,10 +1494,11 @@ class VibeWebFetchTest(unittest.TestCase):
             "https://example.com/plain",
             "https://example.com/404",
             "https://example.com/503",
+            "https://example.com/proxy407",
+            "https://example.com/proxy502",
+            "https://example.com/reqtimeout",
+            "https://example.com/redir",
             "https://example.com/ssrf",
-            "https://example.com/dns",
-            "https://example.com/net",
-            "https://example.com/timeout",
         ]
         res = asyncio.run(agent.ext_method(VNC.WEB_FETCH_METHOD, {
             "sessionId": session.id,
@@ -1492,6 +1512,7 @@ class VibeWebFetchTest(unittest.TestCase):
             "allowed_ports": [80, 443],
             "timeout_seconds": 25,
         }])
+        self.assertEqual(seen_ssl_calls, [((), {"include_client_cert": False})])
         self.assertLessEqual(max_active, 4)
         self.assertGreaterEqual(max_active, 2)
         self.assertTrue(all(item[5] for item in seen_args))
@@ -1505,13 +1526,28 @@ class VibeWebFetchTest(unittest.TestCase):
         self.assertEqual(by_url["https://example.com/plain"]["title"], "")
         self.assertEqual(by_url["https://example.com/404"]["error"], "HTTP 404 from origin")
         self.assertEqual(by_url["https://example.com/503"]["error"], "HTTP 503 from origin")
+        self.assertEqual(by_url["https://example.com/proxy407"]["error"], "Web fetch network error")
+        self.assertEqual(by_url["https://example.com/proxy502"]["error"], "Web fetch network error")
+        self.assertEqual(by_url["https://example.com/reqtimeout"]["error"], "Web fetch timed out")
+        self.assertEqual(by_url["https://example.com/redir"]["error"], "Web fetch URL host is not allowed")
+        self.assertNotIn("secret-redir.corp", by_url["https://example.com/redir"]["error"])
         self.assertEqual(by_url["https://example.com/ssrf"]["error"], "Web fetch URL host is not allowed")
         self.assertNotIn("10.20.30.40", by_url["https://example.com/ssrf"]["error"])
-        self.assertEqual(by_url["https://example.com/dns"]["error"], "Web fetch URL host is not allowed")
-        self.assertNotIn("secret-internal.corp", by_url["https://example.com/dns"]["error"])
-        self.assertEqual(by_url["https://example.com/net"]["error"], "Web fetch network error")
-        self.assertNotIn("10.0.0.5", by_url["https://example.com/net"]["error"])
-        self.assertEqual(by_url["https://example.com/timeout"]["error"], "Web fetch timed out")
+
+        res_extra = asyncio.run(agent.ext_method(VNC.WEB_FETCH_METHOD, {
+            "sessionId": session.id,
+            "urls": [
+                "https://example.com/dns",
+                "https://example.com/net",
+                "https://example.com/timeout",
+            ],
+        }))
+        extra_by_url = {item["url"]: item for item in res_extra["results"]}
+        self.assertEqual(extra_by_url["https://example.com/dns"]["error"], "Web fetch URL host is not allowed")
+        self.assertNotIn("secret-internal.corp", extra_by_url["https://example.com/dns"]["error"])
+        self.assertEqual(extra_by_url["https://example.com/net"]["error"], "Web fetch network error")
+        self.assertNotIn("10.0.0.5", extra_by_url["https://example.com/net"]["error"])
+        self.assertEqual(extra_by_url["https://example.com/timeout"]["error"], "Web fetch timed out")
 
         # Unknown session rejected.
         with self.assertRaises(InvalidRequestError):

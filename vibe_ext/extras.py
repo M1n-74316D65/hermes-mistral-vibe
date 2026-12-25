@@ -364,14 +364,18 @@ def _extract_markdown_title(content):
 def _format_web_fetch_error(raw_msg):
     """Map Vibe WebFetchError text to origin HTTP status or sanitized error without host/DNS leaks."""
     text = raw_msg if isinstance(raw_msg, str) else ""
+    lowered = text.lower()
+    if "proxy error" in lowered:
+        return "Web fetch network error"
+    if "request timed out" in lowered:
+        return "Web fetch timed out"
+    if "redirect target rejected:" in lowered:
+        return "Web fetch URL host is not allowed"
     match = _ORIGIN_HTTP_STATUS_RE.search(text)
     if match is not None:
         return f"HTTP {match.group(1)} from origin"
-    lowered = text.lower()
     if any(marker in lowered for marker in _WEB_FETCH_BLOCKED_MARKERS):
         return "Web fetch URL host is not allowed"
-    if "proxy error" in lowered:
-        return "Web fetch network error"
     return _sanitize_error_text(text) or "Web fetch failed"
 
 
@@ -694,7 +698,7 @@ def make_extras_handlers(deps):
             "allowed_ports": [80, 443],
             "timeout_seconds": max(1, min(120, int(req["timeout"]))),
         })
-        ssl_ctx = build_ssl_context()
+        ssl_ctx = build_ssl_context(include_client_cert=False)
         sem = asyncio.Semaphore(4)
         results_by_idx = {}
 

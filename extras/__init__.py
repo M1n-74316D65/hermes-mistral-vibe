@@ -311,10 +311,9 @@ def _handle_mistral_ocr(args, **kwargs):
             path = Path(os.fspath(file_path))
             try:
                 from agent.file_safety import get_read_block_error
-                blocked = get_read_block_error(str(path))
             except ImportError:
-                blocked = None
-            if blocked:
+                get_read_block_error = None
+            if get_read_block_error is not None and get_read_block_error(str(path)):
                 return _ocr_error("Access to OCR file path is denied")
             if not path.is_file():
                 return _ocr_error("OCR file not found")

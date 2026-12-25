@@ -988,7 +988,18 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
                 "markdown": "# Page 1\n\nPage 2",
             }
 
-        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+        from contextlib import nullcontext
+
+        try:
+            import terminal_backends.hosted_scope  # noqa: F401
+            safety_ctx = nullcontext()
+        except ImportError:
+            stub_safety = types.ModuleType("agent.file_safety")
+            stub_safety.get_read_block_error = lambda _path: None
+            safety_ctx = patch.dict(sys.modules, {"agent.file_safety": stub_safety})
+
+        with safety_ctx, \
+                patch.object(self.extras, "pool_home", return_value="/home/local"), \
                 patch.object(self.extras, "call_ocr", side_effect=fake_call_ocr):
             # Local PDF
             res = run_ocr({
@@ -1463,6 +1474,23 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
         self.assertEqual(res["error"], "Access to OCR file path is denied")
         self.assertNotIn(str(secret_path), raw)
         self.assertNotIn("secret_creds.env", raw)
+
+        # Transitive ImportError inside get_read_block_error must fail closed, never open file.
+        def broken_block(path_str):
+            raise ModuleNotFoundError("No module named 'ruamel'")
+
+        fake_safety.get_read_block_error = broken_block
+        with patch.dict(sys.modules, {"agent.file_safety": fake_safety}), \
+                patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_ocr", side_effect=AssertionError("must not call")), \
+                patch("builtins.open", side_effect=AssertionError("must not open")):
+            raw_err = self.plugin._handle_mistral_ocr({"file_path": str(secret_path)})
+        res_err = json.loads(raw_err)
+        self.assertFalse(res_err["success"])
+        self.assertEqual(res_err["error"], "Mistral Vibe OCR failed (ModuleNotFoundError)")
+        self.assertNotIn(str(secret_path), raw_err)
+        self.assertNotIn("secret_creds.env", raw_err)
+        self.assertNotIn("ruamel", raw_err)
 
     def test_web_fetch_url_validation_and_call_web_fetch(self):
         self.assertEqual(self.extras.WEB_FETCH_RPC, "_hermes/v1/web_fetch")
