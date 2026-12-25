@@ -170,6 +170,68 @@ class VoiceHermesIntegrationTest(unittest.TestCase):
         self.assertEqual(res["provider"], "mistral-acp")
         self.assertTrue(res.get("error"))
 
+    def test_register_reads_voice_config_options(self):
+        import agent.transcription_registry as stt_reg
+        import agent.tts_registry as tts_reg
+
+        tts_prev = tts_reg.snapshot_registration("mistral-acp")
+        stt_prev = stt_reg.snapshot_registration("mistral-acp")
+        voice = _load_voice_plugin()
+        config_values = {
+            "enable_pcm_streaming": False,
+            "pcm_sample_rate": 16000,
+            "enable_realtime_stt": False,
+        }
+        seen_keys = []
+
+        def get_config(key, default=None):
+            seen_keys.append(key)
+            return config_values.get(key, default)
+
+        ctx = types.SimpleNamespace(
+            get_config=get_config,
+            register_tts_provider=tts_reg.register_provider,
+            register_transcription_provider=stt_reg.register_provider,
+        )
+        voice.register(ctx)
+        self.addCleanup(tts_reg.restore_registration, "mistral-acp", tts_reg.get_provider("mistral-acp"), tts_prev)
+        self.addCleanup(stt_reg.restore_registration, "mistral-acp", stt_reg.get_provider("mistral-acp"), stt_prev)
+
+        tts_provider = tts_reg.get_provider("mistral-acp")
+        stt_provider = stt_reg.get_provider("mistral-acp")
+        self.assertEqual(seen_keys, ["enable_pcm_streaming", "pcm_sample_rate", "enable_realtime_stt"])
+        self.assertFalse(tts_provider.streams_pcm)
+        self.assertEqual(tts_provider.stream_sample_rate, 16000)
+        self.assertFalse(stt_provider.streaming_capable)
+
+    def test_open_stream_session_returns_real_hermes_transcription_stream_session(self):
+        from agent.transcription_provider import TranscriptionStreamSession
+
+        voice, _, stt_reg = self._register_voice()
+        stt_provider = stt_reg.get_provider("mistral-acp")
+        self.assertTrue(stt_provider.streaming_capable)
+        with patch.object(voice._audio, "pool_home", return_value="/home/local"):
+            session = stt_provider.open_stream_session(language="en")
+        self.assertIsInstance(session, TranscriptionStreamSession)
+        res = session.finalize()
+        self.assertEqual(res, {"success": True, "transcript": "", "provider": "mistral-acp"})
+
+    def test_tts_provider_satisfies_hermes_pcm_streaming_opt_in(self):
+        import speech.synthesis.plugins as synth_plugins
+
+        voice, tts_reg, _ = self._register_voice()
+        tts_provider = tts_reg.get_provider("mistral-acp")
+        self.assertTrue(tts_provider.streams_pcm)
+        self.assertEqual(tts_provider.stream_sample_rate, 24000)
+
+        with patch("hermes_cli.plugins._ensure_plugins_discovered", return_value=None), \
+                patch.object(voice._audio, "pool_home", return_value="/home/local"), \
+                patch.object(voice._audio, "resolve_launcher", return_value="/usr/bin/true"):
+            found = synth_plugins._plugin_pcm_streaming_provider("mistral-acp", {"provider": "mistral-acp"})
+        self.assertIsNotNone(found)
+        self.assertIs(found[0], tts_provider)
+        self.assertEqual(found[1], 24000)
+
 
 if __name__ == "__main__":
     unittest.main()

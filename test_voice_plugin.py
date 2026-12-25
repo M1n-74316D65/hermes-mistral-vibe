@@ -80,9 +80,22 @@ def _install_hermes_stubs():
     class _TranscriptionProvider(_Base):
         streaming_capable = False
 
+    class _TranscriptionStreamSession:
+        def push_audio(self, chunk):
+            raise NotImplementedError
+
+        def finalize(self):
+            raise NotImplementedError
+
+        def partial_transcript(self):
+            return ""
+
     ensure("agent", {"__path__": []})
     ensure("agent.tts_provider", {"TTSProvider": _TTSProvider})
-    ensure("agent.transcription_provider", {"TranscriptionProvider": _TranscriptionProvider})
+    ensure("agent.transcription_provider", {
+        "TranscriptionProvider": _TranscriptionProvider,
+        "TranscriptionStreamSession": _TranscriptionStreamSession,
+    })
     return injected
 
 
@@ -130,11 +143,12 @@ class FakeWorker:
         self.session = None
         self.calls = []
         self.closed = False
+        self.aborted = False
         self.session_id = session_id
         self.fail_on = fail_on
         self.fail_exc = fail_exc
 
-    def request(self, method, params, *, deadline):
+    def request(self, method, params, *, deadline, on_notification=None):
         self.calls.append(method)
         if method == self.fail_on:
             raise self.fail_exc
@@ -145,6 +159,10 @@ class FakeWorker:
         if method == "session/close":
             return {}
         return {}
+
+    def abort(self):
+        self.aborted = True
+        self.proc.terminate()
 
     def close(self):
         self.closed = True
@@ -314,8 +332,9 @@ class VoicePluginTest(unittest.TestCase):
     def test_stt_provider_transcribe_never_raises_on_missing_oversized_or_rpc_errors(self):
         provider = self.voice.MistralACPSTTProvider()
         self.assertEqual(provider.name, "mistral-acp")
-        self.assertFalse(provider.streaming_capable)
-        self.assertEqual(provider.list_models()[0]["id"], "voxtral-mini-latest")
+        self.assertTrue(provider.streaming_capable)
+        model_ids = [m["id"] for m in provider.list_models()]
+        self.assertEqual(model_ids, ["voxtral-mini-latest", self.audio.DEFAULT_REALTIME_STT_MODEL])
 
         # Foreign scope
         with patch.object(self.audio, "pool_home", return_value=None):
@@ -641,6 +660,285 @@ class VoicePluginTest(unittest.TestCase):
                         self.assertEqual(w.session["sessionId"], "fb")
                 self.audio.POOL.close()
             self.assertEqual(len(borrowed_calls), calls_before)
+
+    def test_audio_worker_request_invokes_on_notification_even_for_empty_text(self):
+        worker = self.audio.AudioWorker.__new__(self.audio.AudioWorker)
+        worker.ids = count(1)
+        worker._write = lambda data, deadline: None
+        worker.inbox = Queue()
+        seen = []
+        worker.inbox.put(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "other-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ""}, "_meta": {"hermes_tts_chunk": "QQ=="}},
+            },
+        }))
+        worker.inbox.put(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ""}, "_meta": {"hermes_tts_chunk": "QUI="}},
+            },
+        }))
+        worker.inbox.put(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"streamed": True}}))
+        result = worker.request(
+            self.audio.TTS_RPC,
+            {"sessionId": "s-1", "stream": True},
+            deadline=monotonic() + 5.0,
+            on_notification=lambda u: seen.append(u) or True,
+        )
+        self.assertEqual(result, {"streamed": True})
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["_meta"]["hermes_tts_chunk"], "QUI=")
+
+    def test_call_voices_and_tts_provider_list_voices_ttl_memo_and_fallback(self):
+        self.voice._VOICES_CACHE.clear()
+        calls = []
+
+        def fake_call_voices(*, limit=50, timeout=15.0):
+            calls.append((limit, timeout))
+            return [
+                {"id": "v_alpha", "name": "Voice Alpha", "languages": ["en", "fr"], "gender": "female"},
+                {"id": "v_beta", "name": "Voice Beta", "languages": [], "gender": None},
+            ]
+
+        provider = self.voice.MistralACPTTSProvider()
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "call_voices", side_effect=fake_call_voices):
+            first = provider.list_voices()
+            second = provider.list_voices()
+        self.assertEqual(calls, [(50, 15.0)])
+        self.assertEqual(first, [
+            {"id": "v_alpha", "display": "Voice Alpha", "language": "en", "gender": "female"},
+            {"id": "v_beta", "display": "Voice Beta"},
+        ])
+        self.assertEqual(second, first)
+
+        # Isolated scope falls back immediately without calling call_voices.
+        with patch.object(self.audio, "pool_home", return_value=None), \
+                patch.object(self.audio, "call_voices", side_effect=AssertionError("must not call")):
+            self.assertEqual(provider.list_voices(), [dict(self.voice.DEFAULT_VOICE_ENTRY)])
+
+        # Error and empty list fall back cleanly.
+        self.voice._VOICES_CACHE.clear()
+        with patch.object(self.audio, "pool_home", return_value="/home/local-2"), \
+                patch.object(self.audio, "call_voices", side_effect=RuntimeError("boom")):
+            self.assertEqual(provider.list_voices(), [dict(self.voice.DEFAULT_VOICE_ENTRY)])
+        with patch.object(self.audio, "pool_home", return_value="/home/local-3"), \
+                patch.object(self.audio, "call_voices", return_value=[]):
+            self.assertEqual(provider.list_voices(), [dict(self.voice.DEFAULT_VOICE_ENTRY)])
+
+        # call_voices validates worker response entries and fails closed when pool_home is None.
+        with patch.object(self.audio, "pool_home", return_value=None):
+            with self.assertRaises(RuntimeError):
+                self.audio.call_voices()
+
+        fake_w = FakeWorker(session_id="s-v")
+        fake_w.request = lambda method, params, *, deadline, on_notification=None: (
+            {"voices": [
+                {"id": "bad id!", "name": "Drop", "languages": ["en"], "gender": "female"},
+                {"id": "v_ok", "name": "Clean\x00Name", "languages": ["en", "bad lang!"], "gender": "neutral"},
+                {"id": "v_two", "name": "Second", "languages": "oops", "gender": "unknown"},
+            ]} if method == self.audio.VOICES_RPC else (
+                {"protocolVersion": 1} if method == "initialize" else (
+                    {"sessionId": "s-v"} if method == "session/new" else {}
+                )
+            )
+        )
+        tmp_pool = self.audio.AudioPool()
+        self.addCleanup(tmp_pool.close)
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "POOL", tmp_pool), \
+                patch.object(self.audio, "AudioWorker", return_value=fake_w):
+            rows = self.audio.call_voices(limit=10, timeout=5.0)
+        self.assertEqual(rows, [
+            {"id": "v_ok", "name": "Clean Name", "languages": ["en"], "gender": "neutral"},
+            {"id": "v_two", "name": "Second", "languages": [], "gender": None},
+        ])
+
+    def test_stream_tts_local_pool_early_close_aborts_worker_and_rejects_bad_base64(self):
+        import threading
+
+        # Provider properties and ogg -> opus normalization.
+        provider = self.voice.MistralACPTTSProvider(enable_pcm_streaming=True, pcm_sample_rate=24000)
+        self.assertTrue(provider.streams_pcm)
+        self.assertEqual(provider.stream_sample_rate, 24000)
+        self.assertEqual(self.voice.MistralACPTTSProvider(pcm_sample_rate=True).stream_sample_rate, 24000)
+        self.assertEqual(self.voice.MistralACPTTSProvider(pcm_sample_rate=-1).stream_sample_rate, 24000)
+        self.assertFalse(self.voice.MistralACPTTSProvider(enable_pcm_streaming=False).streams_pcm)
+
+        seen_fmt = {}
+
+        def fake_stream(text, *, voice=None, model=None, fmt="opus", timeout=120.0):
+            seen_fmt["fmt"] = fmt
+            yield b"a"
+            yield b"b"
+
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "stream_tts", side_effect=fake_stream):
+            self.assertEqual(list(provider.stream("hi", format="ogg")), [b"a", b"b"])
+        self.assertEqual(seen_fmt["fmt"], "opus")
+
+        with patch.object(self.audio, "pool_home", return_value=None):
+            with self.assertRaises(RuntimeError):
+                list(provider.stream("hi"))
+
+        # Happy path + early close on local POOL fallback branch calls worker.abort().
+        aborted_ev = threading.Event()
+        closed_ev = threading.Event()
+        release_ev = threading.Event()
+        c1 = base64.b64encode(b"pcm-1").decode("ascii")
+        c2 = base64.b64encode(b"pcm-2").decode("ascii")
+
+        class BlockingStreamWorker(FakeWorker):
+            def request(self, method, params, *, deadline, on_notification=None):
+                if method == self.audio_ref.TTS_RPC:
+                    on_notification({"_meta": {"hermes_tts_chunk": c1, "streamId": "sid-1"}})
+                    release_ev.wait(timeout=2.0)
+                    on_notification({"_meta": {"hermes_tts_chunk": c2, "streamId": "sid-1"}})
+                    return {"streamed": True, "chunks": 2}
+                return super().request(method, params, deadline=deadline)
+
+            def abort(self):
+                self.aborted = True
+                release_ev.set()
+                aborted_ev.set()
+
+            def close(self):
+                super().close()
+                closed_ev.set()
+
+        w_abort = BlockingStreamWorker(session_id="s-stream")
+        w_abort.audio_ref = self.audio
+        tmp_pool = self.audio.AudioPool()
+        self.addCleanup(tmp_pool.close)
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "POOL", tmp_pool), \
+                patch.object(self.audio, "AudioWorker", return_value=w_abort):
+            gen = self.audio.stream_tts("hello", fmt="pcm")
+            first = next(gen)
+            self.assertEqual(first, b"pcm-1")
+            gen.close()
+            self.assertTrue(aborted_ev.wait(timeout=2.0))
+            self.assertTrue(closed_ev.wait(timeout=2.0))
+        self.assertTrue(w_abort.aborted)
+        self.assertTrue(w_abort.closed)
+
+        # Invalid base64 raises RuntimeError without echoing payload.
+        secret_b64 = "KEYMARKbadb64!!!"
+
+        class BadB64Worker(FakeWorker):
+            def request(self, method, params, *, deadline, on_notification=None):
+                if method == self.audio_ref.TTS_RPC:
+                    on_notification({"_meta": {"hermes_tts_chunk": secret_b64, "streamId": "sid-2"}})
+                    return {"streamed": True, "chunks": 1}
+                return super().request(method, params, deadline=deadline)
+
+        w_bad = BadB64Worker(session_id="s-bad")
+        w_bad.audio_ref = self.audio
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "POOL", tmp_pool), \
+                patch.object(self.audio, "AudioWorker", return_value=w_bad):
+            with self.assertRaises(RuntimeError) as ctx:
+                list(self.audio.stream_tts("hello", fmt="pcm"))
+        self.assertNotIn(secret_b64, str(ctx.exception))
+
+        # Shared-pool lease receives cancel stream object.
+        from contextlib import contextmanager
+
+        received = {}
+
+        @contextmanager
+        def shared_lease(*, deadline, requested_model=None, stream=None, cwd=None):
+            received["stream"] = stream
+            sw = types.SimpleNamespace(session={"sessionId": "shared-s"})
+
+            def req(method, params, *, deadline, on_notification=None):
+                on_notification({"field_meta": {"hermes_tts_chunk": c1, "streamId": "sid-3"}})
+                return {"streamed": True, "chunks": 1}
+
+            sw.request = req
+            yield sw
+
+        launcher = self._make_exec(self.tmp / "vibe-shared")
+        prof = types.SimpleNamespace(process_command=launcher, lease_shared_worker=shared_lease)
+        fake_providers = types.ModuleType("providers")
+        fake_providers.get_provider_profile = lambda name: prof if name == "mistral-acp" else None
+        with patch.dict(sys.modules, {"providers": fake_providers}), \
+                patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False), \
+                patch.object(self.audio, "pool_home", return_value=str(self.tmp)), \
+                patch.object(self.audio, "resolve_launcher", return_value=launcher):
+            self.assertEqual(list(self.audio.stream_tts("hi")), [b"pcm-1"])
+        self.assertTrue(callable(getattr(received["stream"], "attach", None)))
+        self.assertTrue(callable(getattr(received["stream"], "detach", None)))
+        self.assertTrue(callable(getattr(received["stream"], "close", None)))
+
+    def test_realtime_stt_handle_and_open_stream_session(self):
+        provider = self.voice.MistralACPSTTProvider()
+        # Fail closed when pool_home() is None.
+        with patch.object(self.audio, "pool_home", return_value=None):
+            with self.assertRaises(RuntimeError):
+                provider.open_stream_session()
+            with self.assertRaises(RuntimeError):
+                self.audio.start_stt_stream()
+
+        # Zero audio -> empty success, never spawns handle.
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "start_stt_stream", side_effect=AssertionError("must not start")):
+            sess = provider.open_stream_session()
+            self.assertEqual(sess.partial_transcript(), "")
+            self.assertEqual(sess.finalize(), {"success": True, "transcript": "", "provider": "mistral-acp"})
+
+        # 3200-byte buffering, partial deltas, and finalize via real RealtimeSttHandle.
+        sent_chunks = []
+        w_stt = FakeWorker(session_id="s-rt")
+
+        def stt_req(method, params, *, deadline, on_notification=None):
+            if method == self.audio.STT_STREAM_START_RPC:
+                return {"streamId": "a" * 32, "model": self.audio.DEFAULT_REALTIME_STT_MODEL}
+            if method == self.audio.STT_STREAM_CHUNK_RPC:
+                sent_chunks.append(base64.b64decode(params["audioBase64"]))
+                on_notification({"_meta": {"hermes_stt_delta": f"p{len(sent_chunks)} ", "streamId": "a" * 32}})
+                return {"ok": True}
+            if method == self.audio.STT_STREAM_END_RPC:
+                on_notification({"_meta": {"hermes_stt_delta": "done", "streamId": "a" * 32}})
+                return {"text": "p1 p2 done", "model": self.audio.DEFAULT_REALTIME_STT_MODEL}
+            return FakeWorker.request(w_stt, method, params, deadline=deadline)
+
+        w_stt.request = stt_req
+        tmp_pool = self.audio.AudioPool()
+        self.addCleanup(tmp_pool.close)
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.audio, "POOL", tmp_pool), \
+                patch.object(self.audio, "AudioWorker", return_value=w_stt):
+            sess = provider.open_stream_session(language="en")
+            sess.push_audio(b"\x01" * 1000)
+            self.assertEqual(sent_chunks, [])
+            sess.push_audio(b"\x02" * 2500)
+            self.assertEqual(len(sent_chunks), 1)
+            self.assertEqual(len(sent_chunks[0]), 3200)
+            self.assertEqual(sess.partial_transcript(), "p1 ")
+            res = sess.finalize()
+        self.assertEqual(len(sent_chunks), 2)
+        self.assertEqual(len(sent_chunks[1]), 300)
+        self.assertEqual(res, {"success": True, "transcript": "p1 p2 done", "provider": "mistral-acp"})
+
+        # Error during push_audio/finalize NEVER raises; returns sanitized error envelope.
+        with patch.object(self.audio, "pool_home", return_value="/home/local"), \
+                patch.object(self.audio, "start_stt_stream", side_effect=self.audio.AudioBackendError("KEYMARK", 429, {})):
+            sess = provider.open_stream_session()
+            sess.push_audio(b"\x00" * 3200)
+            err = sess.finalize()
+        self.assertFalse(err["success"])
+        self.assertEqual(err["provider"], "mistral-acp")
+        self.assertNotIn("KEYMARK", str(err))
 
 
 if __name__ == "__main__":

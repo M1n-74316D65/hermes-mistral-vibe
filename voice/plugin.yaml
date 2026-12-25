@@ -3,3 +3,16 @@ kind: standalone
 version: "1.3.0"
 description: Local Mistral Vibe ACP voice (Voxtral TTS and STT) using Vibe's own sign-in.
 requires_hermes: ">=1.0.0"
+config_schema:
+  enable_pcm_streaming:
+    type: boolean
+    default: true
+    description: Enable streaming PCM TTS output (CLI/TUI/Desktop low-latency playback).
+  pcm_sample_rate:
+    type: integer
+    default: 24000
+    description: PCM sample rate in Hz reported to Hermes for Voxtral TTS streaming.
+  enable_realtime_stt:
+    type: boolean
+    default: true
+    description: Enable live 16 kHz mono s16le PCM realtime STT via Voxtral.

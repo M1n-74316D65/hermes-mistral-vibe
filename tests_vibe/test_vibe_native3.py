@@ -323,7 +323,7 @@ class VibeNative3Test(unittest.TestCase):
                 self.assertIs(after[key], value, key)
             new_callables = {key for key, value in after.items()
                              if key not in self.before_agent_class and callable(value)}
-            self.assertEqual(new_callables, {"ext_method", "prompt"})
+            self.assertEqual(new_callables, {"ext_method", "prompt", "close_session"})
 
         with self.subTest(case="mcp discovery is disabled"):
             self.assertIsNot(Adapter._start_mcp_discovery, self.pre_install_mcp_discovery)

@@ -21,8 +21,14 @@ from time import monotonic
 PROVIDER_NAME = "mistral-acp"
 TTS_RPC = "_hermes/v1/tts"
 STT_RPC = "_hermes/v1/stt"
+VOICES_RPC = "_hermes/v1/voices"
+STT_STREAM_START_RPC = "_hermes/v1/stt_stream_start"
+STT_STREAM_CHUNK_RPC = "_hermes/v1/stt_stream_chunk"
+STT_STREAM_END_RPC = "_hermes/v1/stt_stream_end"
 LAUNCH_REFUSED = 78
 DEFAULT_TIMEOUT = 120.0
+DEFAULT_VOICES_TIMEOUT = 15.0
+DEFAULT_REALTIME_STT_MODEL = "voxtral-mini-transcribe-realtime-2602"
 CLOSE_SECONDS = 5.0
 MAX_TTS_TEXT_CHARS = 10_000
 MAX_STT_AUDIO_BYTES = 25 * 1024 * 1024
@@ -35,8 +41,12 @@ _INIT = {
     "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"},
 }
 _EOF = object()
+_END = object()
 _ASCII_WS = str.maketrans("", "", " \t\r\n")
 _AUDIO_FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
+_AUDIO_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}\Z")
+_AUDIO_LANG_RE = re.compile(r"^[A-Za-z0-9_-]{2,16}\Z")
+_VALID_VOICE_GENDERS = frozenset({"female", "male", "neutral"})
 _TIMEOUT_NAMES = ("total", "firstToken", "idle")
 _EXT_TO_FORMAT = {
     ".ogg": "opus",
@@ -181,6 +191,89 @@ def _validate_timeout(timeout):
     raise ValueError("Invalid audio timeout")
 
 
+def _validate_bounded_timeout(timeout, low, high, label="audio"):
+    if (isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+            and low <= timeout <= high and math.isfinite(timeout)):
+        return float(timeout)
+    raise ValueError(f"Invalid {label} timeout")
+
+
+def _clean_voice_name(raw_name, fallback_id):
+    if not isinstance(raw_name, str):
+        return fallback_id
+    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in raw_name)
+    cleaned = " ".join(cleaned.split())[:120].strip()
+    return cleaned or fallback_id
+
+
+def _normalize_voices(raw_voices, limit):
+    if not isinstance(raw_voices, list):
+        raise RuntimeError("Mistral Vibe returned an invalid voices response")
+    rows = []
+    for entry in raw_voices:
+        if len(rows) >= limit:
+            break
+        if not isinstance(entry, dict):
+            continue
+        vid = entry.get("id")
+        if not isinstance(vid, str) or not _AUDIO_ID_RE.fullmatch(vid):
+            continue
+        raw_langs = entry.get("languages")
+        langs = (
+            [lang for lang in raw_langs if isinstance(lang, str) and _AUDIO_LANG_RE.fullmatch(lang)]
+            if isinstance(raw_langs, (list, tuple)) else []
+        )
+        raw_gender = entry.get("gender")
+        gender = raw_gender if raw_gender in _VALID_VOICE_GENDERS else None
+        rows.append({
+            "id": vid,
+            "name": _clean_voice_name(entry.get("name"), vid),
+            "languages": langs,
+            "gender": gender,
+        })
+    return rows
+
+
+class _StreamCancel:
+    """Minimal cancel handle matching LiveStream's attach/detach/close contract for pool leases."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._closed = False
+        self._cancel = None
+
+    @property
+    def is_closed(self):
+        with self._lock:
+            return self._closed
+
+    def attach(self, cancel):
+        with self._lock:
+            if not self._closed:
+                self._cancel = cancel
+                return
+        self._abort(cancel)
+
+    def detach(self):
+        with self._lock:
+            self._cancel = None
+            return not self._closed
+
+    @staticmethod
+    def _abort(cancel):
+        if cancel is not None:
+            with suppress(OSError):
+                cancel()
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            cancel, self._cancel = self._cancel, None
+        self._abort(cancel)
+
+
 class AudioWorker:
     """Single warm stdio JSON-RPC subprocess running vibe-acp-local --hermes-native."""
 
@@ -227,6 +320,10 @@ class AudioWorker:
             self._pump(self.proc.stdout, self.inbox.put)
         finally:
             self.inbox.put(_EOF)
+
+    def abort(self):
+        with suppress(OSError):
+            self.proc.terminate()
 
     def close(self):
         with suppress(Exception):
@@ -292,7 +389,7 @@ class AudioWorker:
             return TimeoutError(f"Mistral Vibe {method} timed out")
         return RuntimeError(f"Mistral Vibe {method} failed")
 
-    def request(self, method, params, *, deadline):
+    def request(self, method, params, *, deadline, on_notification=None):
         request_id = next(self.ids)
         self._write(
             {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
@@ -330,6 +427,12 @@ class AudioWorker:
                         },
                         deadline,
                     )
+                elif notification == "session/update" and on_notification is not None:
+                    envelope = msg.get("params")
+                    if isinstance(envelope, dict) and envelope.get("sessionId") == params.get("sessionId"):
+                        update = envelope.get("update")
+                        if isinstance(update, dict):
+                            on_notification(update)
                 continue
             if type(msg.get("id")) is int and msg.get("id") == request_id:
                 if "error" in msg:
@@ -373,12 +476,13 @@ class AudioPool:
             stale.close()
 
     @contextmanager
-    def lease(self, key, create, deadline):
+    def lease(self, key, create, deadline, stream=None):
         if not self.active.acquire(timeout=max(0.0, deadline - monotonic())):
             raise TimeoutError("All Vibe ACP audio workers are busy")
         worker = None
         session_id = None
         good = False
+        attached = False
         try:
             with self.lock:
                 worker = self.idle.pop(key, None)
@@ -391,6 +495,9 @@ class AudioPool:
             if worker is None:
                 worker = create()
             worker.leases = getattr(worker, "leases", 0) + 1
+            if stream is not None:
+                stream.attach(getattr(worker, "abort", None))
+                attached = True
 
             def _open_session(w):
                 if not getattr(w, "initialized", False):
@@ -407,17 +514,31 @@ class AudioPool:
             except (RuntimeError, TimeoutError, OSError) as exc:
                 if not reused or isinstance(exc, AudioNotStarted):
                     raise
+                if stream is not None and attached:
+                    attached = False
+                    if not stream.detach():
+                        raise
                 stale = worker
                 worker = None
                 stale.close()
                 worker = create()
                 worker.leases = 1
+                if stream is not None:
+                    stream.attach(getattr(worker, "abort", None))
+                    attached = True
+                    if getattr(stream, "_closed", False):
+                        abort = getattr(worker, "abort", None)
+                        if callable(abort):
+                            abort()
+                        raise
                 session_id = _open_session(worker)
             yield worker
             good = True
         finally:
             try:
                 if worker is not None:
+                    if stream is not None and attached:
+                        good = stream.detach() and good
                     reusable = False
                     try:
                         if good and worker.proc.poll() is None:
@@ -490,12 +611,12 @@ def _translate_shared_error(exc):
 
 
 @contextmanager
-def _lease_worker(home, launcher, deadline):
+def _lease_worker(home, launcher, deadline, stream=None):
     cwd = home if os.path.isdir(home) else None
     lease_fn = _find_shared_worker_lease(launcher)
     if lease_fn is not None:
         try:
-            with lease_fn(deadline=deadline, cwd=cwd) as worker:
+            with lease_fn(deadline=deadline, stream=stream, cwd=cwd) as worker:
                 yield worker
         except Exception as exc:
             translated = _translate_shared_error(exc)
@@ -503,8 +624,37 @@ def _lease_worker(home, launcher, deadline):
                 raise translated from None
             raise
         return
-    with POOL.lease((home, launcher), lambda: AudioWorker(launcher, cwd=cwd), deadline) as worker:
+    with POOL.lease(
+        (home, launcher), lambda: AudioWorker(launcher, cwd=cwd), deadline, stream=stream
+    ) as worker:
         yield worker
+
+
+def call_voices(*, limit=50, timeout=DEFAULT_VOICES_TIMEOUT):
+    """Fetch dynamic Voxtral voice entries from local Vibe ACP."""
+    home = pool_home()
+    if home is None:
+        raise RuntimeError(_LOCAL_PROFILE_MESSAGE)
+    launcher = resolve_launcher()
+    if launcher is None:
+        raise RuntimeError("Mistral Vibe launcher not found")
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise ValueError("Invalid voices limit")
+    bounded_timeout = _validate_bounded_timeout(timeout, 1, 60, label="voices")
+    deadline = monotonic() + bounded_timeout
+    with _lease_worker(home, launcher, deadline) as worker:
+        result = worker.request(
+            VOICES_RPC,
+            {
+                "sessionId": worker.session["sessionId"],
+                "limit": limit,
+                "timeout": bounded_timeout,
+            },
+            deadline=deadline,
+        )
+    if not isinstance(result, dict):
+        raise RuntimeError("Mistral Vibe returned an invalid voices response")
+    return _normalize_voices(result.get("voices"), limit)
 
 
 def call_tts(text, *, voice=None, model=None, fmt="mp3", timeout=DEFAULT_TIMEOUT):
@@ -551,6 +701,250 @@ def call_tts(text, *, voice=None, model=None, fmt="mp3", timeout=DEFAULT_TIMEOUT
     if not audio_bytes:
         raise RuntimeError("Mistral Vibe returned empty TTS audio data")
     return audio_bytes
+
+
+def stream_tts(text, *, voice=None, model=None, fmt="opus", timeout=DEFAULT_TIMEOUT):
+    """Stream synthesized TTS audio chunks from local Vibe ACP; closing early aborts the worker."""
+    home = pool_home()
+    if home is None:
+        raise RuntimeError(_LOCAL_PROFILE_MESSAGE)
+    launcher = resolve_launcher()
+    if launcher is None:
+        raise RuntimeError("Mistral Vibe launcher not found")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("TTS text must not be empty")
+    if len(text) > MAX_TTS_TEXT_CHARS:
+        raise ValueError("TTS text exceeds maximum length")
+    if fmt is None:
+        resolved_fmt = "opus"
+    elif isinstance(fmt, str):
+        resolved_fmt = fmt.strip().lower()
+        if resolved_fmt == "ogg":
+            resolved_fmt = "opus"
+    else:
+        resolved_fmt = ""
+    if resolved_fmt not in VALID_TTS_FORMATS:
+        raise ValueError("Unsupported TTS audio format")
+    bounded_timeout = _validate_timeout(timeout)
+
+    queue = Queue()
+    cancel = _StreamCancel()
+    active_stream_id = None
+    seen_chunks = 0
+
+    def on_note(update):
+        nonlocal active_stream_id, seen_chunks
+        meta = update.get("_meta") or update.get("field_meta")
+        if not isinstance(meta, dict):
+            return False
+        raw_chunk = meta.get("hermes_tts_chunk")
+        if not isinstance(raw_chunk, str):
+            return False
+        sid = meta.get("streamId")
+        if isinstance(sid, str) and sid:
+            if active_stream_id is None:
+                active_stream_id = sid
+            elif sid != active_stream_id:
+                return False
+        cleaned = raw_chunk.translate(_ASCII_WS)
+        if not cleaned:
+            return False
+        try:
+            decoded = base64.b64decode(cleaned, validate=True)
+        except (binascii.Error, ValueError):
+            raise RuntimeError("Mistral Vibe returned invalid base64 audio data") from None
+        if not decoded:
+            return False
+        seen_chunks += 1
+        if not cancel.is_closed:
+            queue.put(decoded)
+        return True
+
+    def _produce():
+        deadline = monotonic() + bounded_timeout
+        try:
+            with _lease_worker(home, launcher, deadline, stream=cancel) as worker:
+                params = {
+                    "sessionId": worker.session["sessionId"],
+                    "text": text,
+                    "format": resolved_fmt,
+                    "timeout": bounded_timeout,
+                    "stream": True,
+                }
+                if voice is not None:
+                    params["voice"] = voice
+                if model is not None:
+                    params["model"] = model
+                worker.request(TTS_RPC, params, deadline=deadline, on_notification=on_note)
+            if not cancel.is_closed and seen_chunks == 0:
+                raise RuntimeError("Mistral Vibe returned empty TTS audio stream")
+        except Exception as exc:
+            if not cancel.is_closed:
+                queue.put(exc)
+        finally:
+            queue.put(_END)
+
+    Thread(target=_produce, name="mistral-acp-tts-stream", daemon=True).start()
+    try:
+        while True:
+            item = queue.get()
+            if item is _END:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        cancel.close()
+
+
+class RealtimeSttHandle:
+    """Held Vibe ACP lease streaming live 16 kHz mono s16le PCM chunks."""
+
+    def __init__(self, *, home, launcher, language=None, model=None, timeout=DEFAULT_TIMEOUT):
+        self._lock = Lock()
+        self._deltas = []
+        self._closed = False
+        self._timeout = timeout
+        self._stream_id = None
+        self._model = None
+        deadline = monotonic() + timeout
+        lease = _lease_worker(home, launcher, deadline)
+        worker = lease.__enter__()
+        try:
+            params = {
+                "sessionId": worker.session["sessionId"],
+                "timeout": timeout,
+            }
+            if language is not None:
+                params["language"] = language
+            if model is not None:
+                params["model"] = model
+            result = worker.request(
+                STT_STREAM_START_RPC, params, deadline=deadline, on_notification=self._on_notification
+            )
+            if not isinstance(result, dict) or not isinstance(result.get("streamId"), str) or not result["streamId"]:
+                raise RuntimeError("Mistral Vibe returned an invalid STT stream response")
+            self._stream_id = result["streamId"]
+            resp_model = result.get("model")
+            self._model = resp_model if isinstance(resp_model, str) else None
+            self._lease = lease
+            self._worker = worker
+        except BaseException as exc:
+            with suppress(Exception):
+                lease.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+
+    def _on_notification(self, update):
+        meta = update.get("_meta") or update.get("field_meta")
+        if not isinstance(meta, dict):
+            return False
+        delta = meta.get("hermes_stt_delta")
+        if not isinstance(delta, str):
+            return False
+        sid = meta.get("streamId")
+        with self._lock:
+            if self._stream_id is not None and isinstance(sid, str) and sid and sid != self._stream_id:
+                return False
+            self._deltas.append(delta)
+        return True
+
+    def push_chunk(self, chunk):
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise ValueError("Invalid STT audio data")
+        raw = bytes(chunk)
+        if not raw:
+            return
+        if len(raw) > MAX_STT_AUDIO_BYTES:
+            raise ValueError("STT audio exceeds maximum size")
+        with self._lock:
+            if self._closed or self._worker is None or self._stream_id is None:
+                raise RuntimeError("Realtime STT stream is closed")
+            worker = self._worker
+            stream_id = self._stream_id
+        b64 = base64.b64encode(raw).decode("ascii")
+        if len(b64) > MAX_STT_AUDIO_B64_BYTES:
+            raise ValueError("STT audio data exceeds maximum size")
+        worker.request(
+            STT_STREAM_CHUNK_RPC,
+            {
+                "sessionId": worker.session["sessionId"],
+                "streamId": stream_id,
+                "audioBase64": b64,
+            },
+            deadline=monotonic() + self._timeout,
+            on_notification=self._on_notification,
+        )
+
+    def partial_text(self):
+        with self._lock:
+            return "".join(self._deltas)
+
+    def finish(self):
+        with self._lock:
+            if self._closed or self._worker is None or self._lease is None:
+                raise RuntimeError("Realtime STT stream is closed")
+            self._closed = True
+            worker, self._worker = self._worker, None
+            lease, self._lease = self._lease, None
+            stream_id = self._stream_id
+            default_model = self._model
+        end_timeout = min(self._timeout, 120.0)
+        exc_info = (None, None, None)
+        try:
+            result = worker.request(
+                STT_STREAM_END_RPC,
+                {
+                    "sessionId": worker.session["sessionId"],
+                    "streamId": stream_id,
+                    "timeout": end_timeout,
+                },
+                deadline=monotonic() + end_timeout,
+                on_notification=self._on_notification,
+            )
+            if not isinstance(result, dict) or not isinstance(result.get("text"), str):
+                raise RuntimeError("Mistral Vibe returned an invalid STT stream response")
+            resp_model = result.get("model")
+            return {
+                "text": result["text"],
+                "model": resp_model if isinstance(resp_model, str) else default_model,
+            }
+        except BaseException as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            with suppress(Exception):
+                lease.__exit__(*exc_info)
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            worker, self._worker = self._worker, None
+            lease, self._lease = self._lease, None
+        if worker is not None:
+            with suppress(Exception):
+                abort = getattr(worker, "abort", None)
+                if callable(abort):
+                    abort()
+        if lease is not None:
+            with suppress(Exception):
+                err = RuntimeError("Realtime STT stream aborted")
+                lease.__exit__(RuntimeError, err, None)
+
+
+def start_stt_stream(*, language=None, model=None, timeout=DEFAULT_TIMEOUT):
+    """Open a live 16 kHz mono s16le PCM realtime STT stream on local Vibe ACP."""
+    home = pool_home()
+    if home is None:
+        raise RuntimeError(_LOCAL_PROFILE_MESSAGE)
+    launcher = resolve_launcher()
+    if launcher is None:
+        raise RuntimeError("Mistral Vibe launcher not found")
+    bounded_timeout = _validate_bounded_timeout(timeout, 1, 300, label="STT stream")
+    return RealtimeSttHandle(
+        home=home, launcher=launcher, language=language, model=model, timeout=bounded_timeout
+    )
 
 
 def call_stt(audio_bytes, *, file_name="audio.ogg", model=None, language=None, timeout=DEFAULT_TIMEOUT):

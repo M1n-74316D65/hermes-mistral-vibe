@@ -121,13 +121,17 @@ def make_mistral_error(status_code, body='{"message":"boom","type":"err","code":
 
 
 class FakeAudioMistral:
-    def __init__(self, speech_fn=None, stt_fn=None, instances=None):
+    def __init__(self, speech_fn=None, stt_fn=None, voices_fn=None, realtime_fn=None, instances=None):
         self.speech_fn = speech_fn
         self.stt_fn = stt_fn
+        self.voices_fn = voices_fn
+        self.realtime_fn = realtime_fn
         self.instances = instances if instances is not None else []
 
     def __call__(self, **kwargs):
-        recorder = SimpleNamespace(kwargs=kwargs, speech_calls=[], stt_calls=[])
+        recorder = SimpleNamespace(
+            kwargs=kwargs, speech_calls=[], stt_calls=[], voices_calls=[], realtime_calls=[],
+        )
         self.instances.append(recorder)
 
         async def speech_complete(**ckwargs):
@@ -138,10 +142,21 @@ class FakeAudioMistral:
             recorder.stt_calls.append(ckwargs)
             return await self.stt_fn(**ckwargs)
 
+        async def voices_list(**ckwargs):
+            recorder.voices_calls.append(ckwargs)
+            return await self.voices_fn(**ckwargs)
+
+        async def transcribe_stream(**ckwargs):
+            recorder.realtime_calls.append(ckwargs)
+            async for ev in self.realtime_fn(**ckwargs):
+                yield ev
+
         return SimpleNamespace(
             audio=SimpleNamespace(
                 speech=SimpleNamespace(complete_async=speech_complete),
                 transcriptions=SimpleNamespace(complete_async=stt_complete),
+                voices=SimpleNamespace(list_async=voices_list),
+                realtime=SimpleNamespace(transcribe_stream=transcribe_stream),
             )
         )
 
@@ -204,8 +219,17 @@ class VibeAudioTest(unittest.TestCase):
         valid = VNC.validate_tts_params({"text": "  Hello world  "})
         self.assertEqual(
             valid,
-            {"text": "Hello world", "model": None, "voice": None, "format": "mp3", "timeout": 120.0},
+            {
+                "text": "Hello world",
+                "model": None,
+                "voice": None,
+                "format": "mp3",
+                "timeout": 120.0,
+                "stream": False,
+            },
         )
+        valid_stream = VNC.validate_tts_params({"text": "hi", "stream": True})
+        self.assertTrue(valid_stream["stream"])
         valid_full = VNC.validate_tts_params({
             "text": "a" * VNC.MAX_TTS_TEXT_CHARS,
             "model": "voxtral-mini-tts-latest:v1",
@@ -578,6 +602,382 @@ class VibeAudioTest(unittest.TestCase):
             asyncio.run(agent.ext_method(VNC.TTS_METHOD, {"sessionId": session.id, "text": "hi"}))
         self.assertEqual(ctx.exception.data, {"details": "Hermes TTS failed (RuntimeError)"})
         self.assertNotIn(SECRET_B64, repr(ctx.exception.data))
+
+    def test_validate_tts_stream_rejects_non_bool(self):
+        for bad in ("true", 1, 0, [], {}):
+            with self.subTest(stream=bad):
+                with self.assertRaises(ValueError):
+                    VNC.validate_tts_params({"text": "ok", "stream": bad})
+
+    def test_validate_voices_params_and_list_voices_rpc_filters_sanitizes_caps(self):
+        self.assertEqual(VNC.validate_voices_params({}), {"limit": 50, "timeout": 15.0})
+        self.assertEqual(VNC.validate_voices_params({"limit": 10, "timeout": 30}), {"limit": 10, "timeout": 30.0})
+        for bad in ("bad", {"limit": True}, {"limit": 0}, {"limit": 101}, {"limit": 1.5},
+                    {"timeout": False}, {"timeout": 0.5}, {"timeout": 61}, {"timeout": float("nan")},
+                    {"timeout": float("inf")}, {"timeout": "15"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    VNC.validate_voices_params(bad)
+
+        long_name = "Voice\x00\x1b\nBeta\t" + ("x" * 150)
+        items = [
+            SimpleNamespace(id="bad id!", name="Should Drop", languages=["en"], gender="female"),
+            SimpleNamespace(id="v_one", name=long_name, languages=["en", "bad lang!", "fr-FR", 12], gender="female"),
+            SimpleNamespace(id="v_two", name="   \x00\x07  ", languages="not-a-list", gender="other"),
+            SimpleNamespace(id="v_three", name="Voice Gamma", languages=["de"], gender="neutral"),
+        ]
+        mistral_instances = []
+
+        async def voices_fn(**kwargs):
+            return SimpleNamespace(items=items)
+
+        session = make_session()
+        config = make_config(FakeCredentials([make_snapshot()]))
+        agent = self._make_patched_agent(
+            session, config, FakeAudioMistral(voices_fn=voices_fn, instances=mistral_instances),
+            FakeHttpClient([]))
+        res = asyncio.run(agent.ext_method(VNC.VOICES_METHOD, {"sessionId": session.id, "limit": 2, "timeout": 12}))
+        expected_name = VNC._normalize_for_redaction(long_name)[:120].strip()
+        self.assertEqual(res, {
+            "voices": [
+                {"id": "v_one", "name": expected_name, "languages": ["en", "fr-FR"], "gender": "female"},
+                {"id": "v_two", "name": "v_two", "languages": [], "gender": None},
+            ]
+        })
+        self.assertNotIn("\x00", res["voices"][0]["name"])
+        self.assertNotIn("\x1b", res["voices"][0]["name"])
+        self.assertNotIn("\n", res["voices"][0]["name"])
+        call = mistral_instances[0].voices_calls[0]
+        self.assertEqual(call["limit"], 2)
+        self.assertEqual(call["offset"], 0)
+        self.assertEqual(call["timeout_ms"], 12_000)
+        self.assertEqual(call["http_headers"]["Authorization"], f"Bearer {SECRET_HEADER}")
+
+    def test_tts_stream_supports_async_cm_and_bare_aiter_and_reschedules_watchdog(self):
+        c1 = base64.b64encode(b"chunk-one").decode("ascii")
+        c2 = base64.b64encode(b"chunk-two").decode("ascii")
+        events = [
+            SimpleNamespace(type="speech.audio.delta", audio_data=f" {c1}\n"),
+            SimpleNamespace(type="speech.audio.delta", audio_data="   "),
+            SimpleNamespace(type="speech.audio.done"),
+            SimpleNamespace(type="speech.audio.delta", audio_data=c2),
+        ]
+
+        class AsyncCMEvents:
+            def __init__(self, evs):
+                self._evs = evs
+                self.entered = False
+                self.exited = False
+
+            async def __aenter__(self):
+                self.entered = True
+                return self
+
+            async def __aexit__(self, *args):
+                self.exited = True
+                return False
+
+            def __aiter__(self):
+                async def gen():
+                    for ev in self._evs:
+                        yield ev
+                return gen()
+
+        async def bare_aiter(evs):
+            for ev in evs:
+                yield ev
+
+        class RecordingWatchdog:
+            def __init__(self, secs):
+                self._secs = secs
+                self.rescheduled = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def reschedule(self, when):
+                self.rescheduled.append(when)
+
+            def expired(self):
+                return False
+
+        for mode in ("cm", "bare"):
+            with self.subTest(mode=mode):
+                updates = []
+                watchdogs = []
+                cm_obj = AsyncCMEvents(events)
+
+                def make_wd(secs):
+                    wd = RecordingWatchdog(secs)
+                    watchdogs.append(wd)
+                    return wd
+
+                async def speech_fn(**kwargs):
+                    self.assertTrue(kwargs["stream"])
+                    return cm_obj if mode == "cm" else bare_aiter(events)
+
+                session = make_session()
+                agent = self._make_patched_agent(
+                    session, make_config(FakeCredentials([make_snapshot()])),
+                    FakeAudioMistral(speech_fn=speech_fn), FakeHttpClient([]))
+
+                class FakeClient:
+                    async def session_update(self, *, session_id, update):
+                        updates.append((session_id, update))
+
+                agent.client = FakeClient()
+                with patch.object(VNC, "_timeout", make_wd):
+                    res = asyncio.run(agent.ext_method(VNC.TTS_METHOD, {
+                        "sessionId": session.id, "text": "Stream me", "format": "pcm",
+                        "stream": True, "timeout": 20,
+                    }))
+                self.assertTrue(res["streamed"])
+                self.assertEqual(res["chunks"], 2)
+                self.assertEqual(res["format"], "pcm")
+                self.assertEqual(res["model"], "voxtral-session-tts")
+                self.assertEqual(res["voice"], "fr_alice_neutral")
+                self.assertEqual(len(res["streamId"]), 32)
+                self.assertEqual(len(updates), 2)
+                self.assertEqual(updates[0][0], session.id)
+                self.assertEqual(updates[0][1].field_meta, {"hermes_tts_chunk": c1, "streamId": res["streamId"]})
+                self.assertEqual(updates[1][1].field_meta, {"hermes_tts_chunk": c2, "streamId": res["streamId"]})
+                dumped = updates[0][1].model_dump(by_alias=True, exclude_none=True)
+                self.assertEqual(dumped["_meta"]["hermes_tts_chunk"], c1)
+                self.assertEqual(len(watchdogs[0].rescheduled), 2)
+                if mode == "cm":
+                    self.assertTrue(cm_obj.entered and cm_obj.exited)
+
+    def test_tts_stream_rejects_invalid_base64_and_zero_chunks_without_echo(self):
+        async def bad_b64_fn(**kwargs):
+            async def gen():
+                yield SimpleNamespace(type="speech.audio.delta", audio_data=SECRET_B64)
+            return gen()
+
+        async def empty_fn(**kwargs):
+            async def gen():
+                yield SimpleNamespace(type="speech.audio.done")
+            return gen()
+
+        session = make_session()
+        for fn in (bad_b64_fn, empty_fn):
+            with self.subTest(fn=fn.__name__):
+                agent = self._make_patched_agent(
+                    session, make_config(FakeCredentials([make_snapshot()])),
+                    FakeAudioMistral(speech_fn=fn), FakeHttpClient([]))
+                with self.assertRaises(RequestError) as ctx:
+                    asyncio.run(agent.ext_method(VNC.TTS_METHOD, {
+                        "sessionId": session.id, "text": "hi", "stream": True,
+                    }))
+                self.assertEqual(ctx.exception.data, {"details": "Hermes TTS failed (RuntimeError)"})
+                self.assertNotIn(SECRET_B64, repr(ctx.exception.data))
+
+    def test_validate_stt_stream_params_without_echo(self):
+        sid = "a" * 32
+        self.assertEqual(
+            VNC.validate_stt_stream_start_params({}),
+            {"model": None, "language": None, "timeout": 120.0},
+        )
+        self.assertEqual(
+            VNC.validate_stt_stream_start_params({"model": "voxtral-rt", "language": "es", "timeout": 90}),
+            {"model": "voxtral-rt", "language": "es", "timeout": 90.0},
+        )
+        for bad in ("bad", {"model": "bad model!"}, {"language": "x"}, {"timeout": True},
+                    {"timeout": 0.5}, {"timeout": 301}, {"timeout": float("inf")}):
+            with self.subTest(start_bad=bad):
+                with self.assertRaises(ValueError):
+                    VNC.validate_stt_stream_start_params(bad)
+
+        raw = b"\x01\x02\x03\x04"
+        b64 = base64.b64encode(raw).decode("ascii")
+        self.assertEqual(
+            VNC.validate_stt_stream_chunk_params({"streamId": sid, "audioBase64": f" {b64}\n"}),
+            {"stream_id": sid, "audio_bytes": raw},
+        )
+        for bad in ("bad", {}, {"streamId": "A" * 32, "audioBase64": b64},
+                    {"streamId": "abc", "audioBase64": b64},
+                    {"streamId": sid, "audioBase64": SECRET_B64},
+                    {"streamId": sid, "audioBase64": "   "}):
+            with self.subTest(chunk_bad=type(bad).__name__):
+                with self.assertRaises(ValueError) as ctx:
+                    VNC.validate_stt_stream_chunk_params(bad)
+                self.assertNotIn(SECRET_B64, str(ctx.exception))
+
+        self.assertEqual(VNC.validate_stt_stream_end_params({"streamId": sid}), {"stream_id": sid, "timeout": 30.0})
+        self.assertEqual(
+            VNC.validate_stt_stream_end_params({"streamId": sid, "timeout": 60}),
+            {"stream_id": sid, "timeout": 60.0},
+        )
+        for bad in ("bad", {}, {"streamId": "xyz"}, {"streamId": sid, "timeout": True},
+                    {"streamId": sid, "timeout": 0}, {"streamId": sid, "timeout": 121}):
+            with self.subTest(end_bad=bad):
+                with self.assertRaises(ValueError):
+                    VNC.validate_stt_stream_end_params(bad)
+
+    def test_realtime_stt_lifecycle_deltas_empty_marker_benign_close_and_errors(self):
+        from mistralai.extra.realtime import UnknownRealtimeEvent
+
+        async def run_lifecycle():
+            session = make_session(stt_model="voxtral-mini-transcribe-realtime-2602")
+            pcm1 = b"\x00\x01" * 100
+            pcm2 = b"\x02\x03" * 100
+            seen_chunks = []
+            seen_calls = []
+            updates = []
+
+            async def rt_happy(*, audio_stream, model, audio_format, http_headers, timeout_ms):
+                seen_calls.append((model, audio_format.encoding, audio_format.sample_rate, http_headers, timeout_ms))
+                async for chunk in audio_stream:
+                    seen_chunks.append(chunk)
+                    yield UnknownRealtimeEvent(type="session.created", content={})
+                    yield SimpleNamespace(type="transcription.text.delta", text="Language en <asr_text> hello " if len(seen_chunks) == 1 else "world")
+                yield SimpleNamespace(type="transcription.done")
+
+            agent = self._make_patched_agent(
+                session, make_config(FakeCredentials([make_snapshot()])),
+                FakeAudioMistral(realtime_fn=rt_happy), FakeHttpClient([]))
+
+            class FakeClient:
+                async def session_update(self, *, session_id, update):
+                    updates.append((session_id, update))
+
+            agent.client = FakeClient()
+            started = await agent.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+            sid = started["streamId"]
+            self.assertEqual(started["model"], "voxtral-mini-transcribe-realtime-2602")
+            for chunk in (pcm1, pcm2):
+                ok = await agent.ext_method(VNC.STT_STREAM_CHUNK_METHOD, {
+                    "sessionId": session.id, "streamId": sid,
+                    "audioBase64": base64.b64encode(chunk).decode("ascii"),
+                })
+                self.assertEqual(ok, {"ok": True})
+            ended = await agent.ext_method(VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": sid})
+            self.assertEqual(ended, {"text": "hello world", "model": "voxtral-mini-transcribe-realtime-2602"})
+            self.assertEqual(seen_chunks, [pcm1, pcm2])
+            self.assertEqual(seen_calls[0][1], "pcm_s16le")
+            self.assertEqual(seen_calls[0][2], 16000)
+            self.assertEqual(len(updates), 2)
+            self.assertEqual(updates[1][1].field_meta, {"hermes_stt_delta": "world", "streamId": sid})
+
+            # Unknown streamId rejected.
+            with self.assertRaises(InvalidRequestError):
+                await agent.ext_method(VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": sid})
+
+            # _EMPTY_RECORDING_MARKER -> benign empty completion.
+            async def rt_empty(*, audio_stream, **kwargs):
+                async for _ in audio_stream:
+                    pass
+                yield SimpleNamespace(
+                    type="error",
+                    error=SimpleNamespace(message="Cannot finalize before sending any audio bytes."),
+                )
+
+            agent_empty = self._make_patched_agent(
+                session, make_config(FakeCredentials([make_snapshot()])),
+                FakeAudioMistral(realtime_fn=rt_empty), FakeHttpClient([]))
+            s_empty = await agent_empty.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+            end_empty = await agent_empty.ext_method(
+                VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": s_empty["streamId"]})
+            self.assertEqual(end_empty["text"], "")
+
+            # Post-EOF "Connection is closed" -> benign teardown.
+            async def rt_closed(*, audio_stream, **kwargs):
+                async for _ in audio_stream:
+                    pass
+                yield SimpleNamespace(type="transcription.text.delta", text="partial ok")
+                raise RuntimeError("Connection is closed")
+
+            agent_closed = self._make_patched_agent(
+                session, make_config(FakeCredentials([make_snapshot()])),
+                FakeAudioMistral(realtime_fn=rt_closed), FakeHttpClient([]))
+            s_closed = await agent_closed.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+            await agent_closed.ext_method(VNC.STT_STREAM_CHUNK_METHOD, {
+                "sessionId": session.id, "streamId": s_closed["streamId"],
+                "audioBase64": base64.b64encode(pcm1).decode("ascii"),
+            })
+            end_closed = await agent_closed.ext_method(
+                VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": s_closed["streamId"]})
+            self.assertEqual(end_closed["text"], "partial ok")
+
+            # Mid-stream error -> propagated (sanitized, redacts bearer token).
+            async def rt_err(*, audio_stream, **kwargs):
+                yield SimpleNamespace(
+                    type="error",
+                    error=SimpleNamespace(message=f"Bad input Bearer {SECRET_HEADER} {SECRET_HEADER}"),
+                )
+
+            agent_err = self._make_patched_agent(
+                session, make_config(FakeCredentials([make_snapshot()])),
+                FakeAudioMistral(realtime_fn=rt_err), FakeHttpClient([]))
+            s_err = await agent_err.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+            await asyncio.sleep(0.02)
+            with self.assertRaises(RequestError) as ctx:
+                await agent_err.ext_method(
+                    VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": s_err["streamId"]})
+            self.assertNotIn(SECRET_HEADER, repr(ctx.exception.data))
+
+        asyncio.run(run_lifecycle())
+
+    def test_realtime_stt_max_4_per_session_and_close_session_cleanup(self):
+        async def run_limit_and_close():
+            session = make_session()
+            cancelled = []
+
+            async def rt_hang(*, audio_stream, **kwargs):
+                try:
+                    async for _ in audio_stream:
+                        pass
+                except asyncio.CancelledError:
+                    cancelled.append(True)
+                    raise
+                yield SimpleNamespace(type="transcription.done")
+
+            closed_sessions = []
+
+            class CloseableAgent(VibeAcpAgent):
+                async def ext_method(self, method, params):
+                    raise RequestError.method_not_found(f"_{method}")
+
+                def _get_session(self, session_id):
+                    if session_id != self._session.id:
+                        raise InvalidRequestError("Unknown session")
+                    return self._session
+
+                async def close_session(self, session_id, **kwargs):
+                    closed_sessions.append(session_id)
+                    return None
+
+            with patch("mistralai.client.Mistral", FakeAudioMistral(realtime_fn=rt_hang)), \
+                    patch("vibe.utils.http.VibeAsyncHTTPClient", FakeHttpClient([])), \
+                    patch("vibe.utils.http.get_user_agent", return_value="vibe-test-ua"):
+                VNC.install(CloseableAgent)
+                # Second install is idempotent for close_session wrapping.
+                first_close = CloseableAgent.close_session
+                VNC.install(CloseableAgent)
+                self.assertIs(CloseableAgent.close_session, first_close)
+
+            agent = CloseableAgent.__new__(CloseableAgent)
+            agent._session = session
+            self._adapter = Adapter(session.id, make_config(FakeCredentials([make_snapshot()])))
+
+            sids = []
+            for _ in range(4):
+                res = await agent.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+                sids.append(res["streamId"])
+            with self.assertRaises(InvalidRequestError):
+                await agent.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+
+            await asyncio.sleep(0.01)
+            await agent.close_session(session.id)
+            self.assertEqual(closed_sessions, [session.id])
+            self.assertEqual(len(cancelled), 4)
+            # After cleanup, new stream can start immediately.
+            fresh = await agent.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
+            await agent.ext_method(VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": fresh["streamId"]})
+
+        asyncio.run(run_limit_and_close())
 
 
 if __name__ == "__main__":

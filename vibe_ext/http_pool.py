@@ -82,7 +82,7 @@ def make_sdk_runner(deps):
 
     async def _run_mistral_sdk(
         agent, params, timeout, call_fn, *, server_url_fn, backend_error, timeout_label,
-        sanitize_secrets=None, static_401=False,
+        sanitize_secrets=None, static_401=False, pass_watchdog=False,
     ):
         session, config = _resolve_adapter_config(
             agent, params, adapters=adapters, attr_fn=attr_fn,
@@ -95,7 +95,7 @@ def make_sdk_runner(deps):
             retry_connection_errors=False,
         )
 
-        async def invoke_once(snapshot):
+        async def invoke_once(snapshot, watchdog=None):
             headers = {"user-agent": get_user_agent_fn("mistral"), **dict(attr_fn(snapshot, "headers"))}
             follow_redirects = attr_fn(snapshot, "follow_redirects")
             async with borrow_http_client(
@@ -118,15 +118,17 @@ def make_sdk_runner(deps):
                 if sync_client is not None:
                     client_kwargs["client"] = sync_client
                 client = mistral_cls(**client_kwargs)
+                if pass_watchdog:
+                    return await call_fn(client, headers, session, config, watchdog)
                 return await call_fn(client, headers, session, config)
 
-        async def attempt():
+        async def attempt(watchdog):
             credentials = attr_fn(config, "credentials")
             credential = await attr_fn(credentials, "resolve")()
             if isinstance(credential, provider_auth_required):
                 raise _AuthRequired(credential)
             try:
-                return await invoke_once(credential)
+                return await invoke_once(credential, watchdog)
             except mistral_error as exc:
                 if getattr(exc, "status_code", None) != 401:
                     raise
@@ -137,11 +139,11 @@ def make_sdk_runner(deps):
                     raise exc
                 if attr_fn(second, "revision") == attr_fn(credential, "revision"):
                     raise exc
-                return await invoke_once(second)
+                return await invoke_once(second, watchdog)
 
         try:
             async with get_timeout()(timeout) as watchdog:
-                return await attempt()
+                return await attempt(watchdog)
         except httpx2_mod.TransportError as exc:
             raise request_error.internal_error(
                 {"details": "Network error",

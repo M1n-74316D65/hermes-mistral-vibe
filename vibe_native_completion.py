@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 from pathlib import Path
 import sys
+from weakref import WeakKeyDictionary
 
 _EXT_DIR = Path(__file__).resolve().parent / "vibe_ext"
 _EXT_PKG = "_hermes_vibe_ext"
@@ -57,6 +58,10 @@ METHOD = _common.METHOD
 MODELS_METHOD = _common.MODELS_METHOD
 TTS_METHOD = _common.TTS_METHOD
 STT_METHOD = _common.STT_METHOD
+VOICES_METHOD = _common.VOICES_METHOD
+STT_STREAM_START_METHOD = _common.STT_STREAM_START_METHOD
+STT_STREAM_CHUNK_METHOD = _common.STT_STREAM_CHUNK_METHOD
+STT_STREAM_END_METHOD = _common.STT_STREAM_END_METHOD
 WEB_SEARCH_METHOD = _common.WEB_SEARCH_METHOD
 WEB_FETCH_METHOD = _common.WEB_FETCH_METHOD
 OCR_METHOD = _common.OCR_METHOD
@@ -69,7 +74,12 @@ MAX_STT_AUDIO_B64_BYTES = _common.MAX_STT_AUDIO_B64_BYTES
 DEFAULT_TTS_MODEL = _common.DEFAULT_TTS_MODEL
 DEFAULT_TTS_VOICE = _common.DEFAULT_TTS_VOICE
 DEFAULT_STT_MODEL = _common.DEFAULT_STT_MODEL
+DEFAULT_REALTIME_STT_MODEL = _common.DEFAULT_REALTIME_STT_MODEL
 DEFAULT_AUDIO_TIMEOUT = _common.DEFAULT_AUDIO_TIMEOUT
+DEFAULT_VOICES_TIMEOUT = _common.DEFAULT_VOICES_TIMEOUT
+DEFAULT_STT_STREAM_TIMEOUT = _common.DEFAULT_STT_STREAM_TIMEOUT
+MAX_STT_STREAM_QUEUE = _common.MAX_STT_STREAM_QUEUE
+_EMPTY_RECORDING_MARKER = _common._EMPTY_RECORDING_MARKER
 DEFAULT_MISTRAL_SERVER_URL = _common.DEFAULT_MISTRAL_SERVER_URL
 
 DEFAULT_WEB_SEARCH_MODEL = _common.DEFAULT_WEB_SEARCH_MODEL
@@ -107,6 +117,7 @@ _NUMERIC_IPV4_LABEL_RE = _common._NUMERIC_IPV4_LABEL_RE
 REQUEST_THINKING = _common.REQUEST_THINKING
 
 _ADAPTERS = _common._ADAPTERS
+_STT_CLEANUPS = WeakKeyDictionary()
 
 _AuthRequired = _common._AuthRequired
 _Unauthorized401 = _common._Unauthorized401
@@ -144,8 +155,12 @@ validate_response_format = _completion.validate_response_format
 validate_extra_sampling = _completion.validate_extra_sampling
 install_chat_kwarg_wrappers = _completion.install_chat_kwarg_wrappers
 
+validate_voices_params = _audio.validate_voices_params
 validate_tts_params = _audio.validate_tts_params
 validate_stt_params = _audio.validate_stt_params
+validate_stt_stream_start_params = _audio.validate_stt_stream_start_params
+validate_stt_stream_chunk_params = _audio.validate_stt_stream_chunk_params
+validate_stt_stream_end_params = _audio.validate_stt_stream_end_params
 
 validate_web_search_params = _extras.validate_web_search_params
 validate_web_fetch_url = _extras.validate_web_fetch_url
@@ -268,7 +283,15 @@ def install(agent_class):
     deps["run_mistral_http"] = run_mistral_http
 
     complete, list_models = _completion.make_completion_handlers(deps)
-    synthesize_speech, transcribe_audio_rpc = _audio.make_audio_handlers(deps)
+    (
+        synthesize_speech,
+        transcribe_audio_rpc,
+        list_voices_rpc,
+        stt_stream_start,
+        stt_stream_chunk,
+        stt_stream_end,
+        cleanup_stt_streams,
+    ) = _audio.make_audio_handlers(deps)
     run_web_search_rpc, process_ocr_rpc, vibe_status_rpc, run_web_fetch_rpc = _extras.make_extras_handlers(deps)
 
     original_init = UnifiedHarnessBackendAdapter.__init__
@@ -295,6 +318,14 @@ def install(agent_class):
             except Exception as exc:
                 raise RequestError.internal_error(
                     {"details": f"Hermes model listing failed ({type(exc).__name__})"}) from exc
+        if method == VOICES_METHOD:
+            try:
+                return await list_voices_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes voices listing failed ({type(exc).__name__})"}) from exc
         if method == TTS_METHOD:
             try:
                 return await synthesize_speech(self, params)
@@ -311,6 +342,30 @@ def install(agent_class):
             except Exception as exc:
                 raise RequestError.internal_error(
                     {"details": f"Hermes STT failed ({type(exc).__name__})"}) from exc
+        if method == STT_STREAM_START_METHOD:
+            try:
+                return await stt_stream_start(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes STT stream start failed ({type(exc).__name__})"}) from exc
+        if method == STT_STREAM_CHUNK_METHOD:
+            try:
+                return await stt_stream_chunk(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes STT stream chunk failed ({type(exc).__name__})"}) from exc
+        if method == STT_STREAM_END_METHOD:
+            try:
+                return await stt_stream_end(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes STT stream end failed ({type(exc).__name__})"}) from exc
         if method == WEB_SEARCH_METHOD:
             try:
                 return await run_web_search_rpc(self, params)
@@ -363,5 +418,21 @@ def install(agent_class):
     UnifiedHarnessBackendAdapter.__init__ = registering_init
     UnifiedHarnessBackendAdapter._start_mcp_discovery = no_mcp_discovery
     _completion.install_chat_kwarg_wrappers(Chat)
+    original_close = getattr(agent_class, "close_session", None)
+    if original_close is not None and not getattr(original_close, "_hermes_stt_close_wrapped", False):
+        @functools.wraps(original_close)
+        async def closing_session(self, session_id, *args, **kwargs):
+            try:
+                return await original_close(self, session_id, *args, **kwargs)
+            finally:
+                for cls in type(self).__mro__:
+                    cleanup = _STT_CLEANUPS.get(cls)
+                    if callable(cleanup):
+                        await cleanup(session_id)
+                        break
+
+        closing_session._hermes_stt_close_wrapped = True
+        agent_class.close_session = closing_session
+    _STT_CLEANUPS[agent_class] = cleanup_stt_streams
     agent_class.ext_method = extension
     agent_class.prompt = reject_prompt
