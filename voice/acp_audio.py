@@ -300,6 +300,8 @@ class AudioWorker:
         self.ids = count(1)
         self.session = None
         self.idle_timer = None
+        self._note_lock = Lock()
+        self._note_listener = None
         try:
             self.fd = self.proc.stdin.fileno()
             os.set_blocking(self.fd, False)
@@ -311,15 +313,39 @@ class AudioWorker:
             self.close()
             raise
 
+    def set_notification_listener(self, session_id, callback):
+        with self._note_lock:
+            self._note_listener = (session_id, callback) if (session_id and callback is not None) else None
+
     @staticmethod
     def _pump(pipe, sink):
         with pipe:
             for line in pipe:
                 sink(line.rstrip())
 
+    def _on_stdout_line(self, line):
+        with self._note_lock:
+            listener = self._note_listener
+        if listener is not None:
+            listener_sid, callback = listener
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                msg = None
+            if isinstance(msg, dict) and msg.get("method") == "session/update" and "id" not in msg:
+                envelope = msg.get("params")
+                if isinstance(envelope, dict) and envelope.get("sessionId") == listener_sid:
+                    update = envelope.get("update")
+                    if isinstance(update, dict):
+                        self.answered = True
+                        with suppress(Exception):
+                            callback(update)
+                        return
+        self.inbox.put(line)
+
     def _read(self):
         try:
-            self._pump(self.proc.stdout, self.inbox.put)
+            self._pump(self.proc.stdout, self._on_stdout_line)
         finally:
             self.inbox.put(_EOF)
 
@@ -815,7 +841,12 @@ class RealtimeSttHandle:
         deadline = monotonic() + timeout
         lease = _lease_worker(home, launcher, deadline)
         worker = lease.__enter__()
+        live_listener = callable(getattr(worker, "set_notification_listener", None))
+        req_on_note = None if live_listener else self._on_notification
+        self._live_listener = live_listener
         try:
+            if live_listener:
+                worker.set_notification_listener(worker.session["sessionId"], self._on_notification)
             params = {
                 "sessionId": worker.session["sessionId"],
                 "timeout": timeout,
@@ -825,7 +856,7 @@ class RealtimeSttHandle:
             if model is not None:
                 params["model"] = model
             result = worker.request(
-                STT_STREAM_START_RPC, params, deadline=deadline, on_notification=self._on_notification
+                STT_STREAM_START_RPC, params, deadline=deadline, on_notification=req_on_note
             )
             if not isinstance(result, dict) or not isinstance(result.get("streamId"), str) or not result["streamId"]:
                 raise RuntimeError("Mistral Vibe returned an invalid STT stream response")
@@ -835,6 +866,9 @@ class RealtimeSttHandle:
             self._lease = lease
             self._worker = worker
         except BaseException as exc:
+            if live_listener:
+                with suppress(Exception):
+                    worker.set_notification_listener(None, None)
             with suppress(Exception):
                 lease.__exit__(type(exc), exc, exc.__traceback__)
             raise
@@ -866,6 +900,7 @@ class RealtimeSttHandle:
                 raise RuntimeError("Realtime STT stream is closed")
             worker = self._worker
             stream_id = self._stream_id
+            req_on_note = None if self._live_listener else self._on_notification
         b64 = base64.b64encode(raw).decode("ascii")
         if len(b64) > MAX_STT_AUDIO_B64_BYTES:
             raise ValueError("STT audio data exceeds maximum size")
@@ -877,7 +912,7 @@ class RealtimeSttHandle:
                 "audioBase64": b64,
             },
             deadline=monotonic() + self._timeout,
-            on_notification=self._on_notification,
+            on_notification=req_on_note,
         )
 
     def partial_text(self):
@@ -893,6 +928,8 @@ class RealtimeSttHandle:
             lease, self._lease = self._lease, None
             stream_id = self._stream_id
             default_model = self._model
+            live_listener = self._live_listener
+            req_on_note = None if live_listener else self._on_notification
         end_timeout = min(self._timeout, 120.0)
         exc_info = (None, None, None)
         try:
@@ -904,7 +941,7 @@ class RealtimeSttHandle:
                     "timeout": end_timeout,
                 },
                 deadline=monotonic() + end_timeout,
-                on_notification=self._on_notification,
+                on_notification=req_on_note,
             )
             if not isinstance(result, dict) or not isinstance(result.get("text"), str):
                 raise RuntimeError("Mistral Vibe returned an invalid STT stream response")
@@ -917,6 +954,9 @@ class RealtimeSttHandle:
             exc_info = (type(exc), exc, exc.__traceback__)
             raise
         finally:
+            if live_listener:
+                with suppress(Exception):
+                    worker.set_notification_listener(None, None)
             with suppress(Exception):
                 lease.__exit__(*exc_info)
 
@@ -927,7 +967,11 @@ class RealtimeSttHandle:
             self._closed = True
             worker, self._worker = self._worker, None
             lease, self._lease = self._lease, None
+            live_listener = self._live_listener
         if worker is not None:
+            if live_listener:
+                with suppress(Exception):
+                    worker.set_notification_listener(None, None)
             with suppress(Exception):
                 abort = getattr(worker, "abort", None)
                 if callable(abort):

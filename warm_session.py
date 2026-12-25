@@ -73,6 +73,8 @@ class Worker:
         self.ids = count(1)
         self.session = None
         self.idle_timer = None
+        self._note_lock = Lock()
+        self._note_listener = None
         try:
             self.fd = self.proc.stdin.fileno()
             os.set_blocking(self.fd, False)
@@ -85,15 +87,39 @@ class Worker:
             self.close()
             raise
 
+    def set_notification_listener(self, session_id, callback):
+        with self._note_lock:
+            self._note_listener = (session_id, callback) if (session_id and callback is not None) else None
+
     @staticmethod
     def _pump(pipe, sink):
         with pipe:
             for line in pipe:
                 sink(line.rstrip())
 
+    def _on_stdout_line(self, line):
+        with self._note_lock:
+            listener = self._note_listener
+        if listener is not None:
+            listener_sid, callback = listener
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                msg = None
+            if isinstance(msg, dict) and msg.get('method') == 'session/update' and 'id' not in msg:
+                envelope = msg.get('params')
+                if isinstance(envelope, dict) and envelope.get('sessionId') == listener_sid:
+                    update = envelope.get('update')
+                    if isinstance(update, dict):
+                        self.answered = True
+                        with suppress(Exception):
+                            callback(update)
+                        return
+        self.inbox.put(line)
+
     def _read(self):
         try:
-            self._pump(self.proc.stdout, self.inbox.put)
+            self._pump(self.proc.stdout, self._on_stdout_line)
         finally:
             self.inbox.put(_EOF)
 

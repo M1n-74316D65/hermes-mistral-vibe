@@ -351,9 +351,12 @@ def make_audio_handlers(deps):
             async def _consume(aiter):
                 nonlocal chunk_count
                 async for event in aiter:
-                    if getattr(event, "type", None) != "speech.audio.delta":
+                    payload = getattr(event, "data", None)
+                    if payload is None:
+                        payload = event
+                    if getattr(payload, "type", None) != "speech.audio.delta":
                         continue
-                    raw_audio = getattr(event, "audio_data", None)
+                    raw_audio = getattr(payload, "audio_data", None)
                     if not isinstance(raw_audio, str):
                         raise RuntimeError("Invalid TTS audio response")
                     cleaned = raw_audio.translate(_ASCII_WS)

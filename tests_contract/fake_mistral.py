@@ -16,6 +16,7 @@ BIND = ("127.0.0.1", 0)
 SCENARIOS = ("text", "stream", "tool_call", "reasoning_tool_call", "429_once", "429_always", "drop", "slow", "http_error")
 COMPLETIONS_PATH = "/v1/chat/completions"
 SPEECH_PATH = "/v1/audio/speech"
+VOICES_PATH = "/v1/audio/voices"
 TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
 CONVERSATIONS_PATH = "/v1/conversations"
 OCR_PATH = "/v1/ocr"
@@ -24,6 +25,33 @@ BILLING_BUDGET_PATH = "/v1/billing/budget"
 MANAGED_CONFIG_PATH = "/api/v1/code/managed-config"
 DEFAULT_MODEL = "mistral-vibe-cli-latest"
 FAKE_AUDIO_BYTES = b"OggS\x00\x02fake-opus-payload"
+FAKE_STREAM_AUDIO_CHUNKS = (b"pcm-chunk-1", b"pcm-chunk-2")
+DEFAULT_VOICES_RESPONSE = {
+    "items": [
+        {
+            "id": "gb_jane_neutral",
+            "name": "Jane (GB Neutral)",
+            "created_at": "2026-01-01T00:00:00Z",
+            "user_id": None,
+            "type": "preset",
+            "languages": ["en"],
+            "gender": "female",
+        },
+        {
+            "id": "fr_marie_neutral",
+            "name": "Marie (FR Neutral)",
+            "created_at": "2026-01-01T00:00:00Z",
+            "user_id": None,
+            "type": "preset",
+            "languages": ["fr"],
+            "gender": "female",
+        },
+    ],
+    "total": 2,
+    "page": 0,
+    "page_size": 50,
+    "total_pages": 1,
+}
 DEFAULT_TRANSCRIPT_TEXT = "Hello from voice"
 DEFAULT_WEB_SEARCH_RESPONSE = {
     "outputs": [
@@ -118,7 +146,7 @@ def tool_call(index=None):
     return call
 
 
-def completion(scenario, model, usage=USAGE):
+def completion(scenario, model, usage=USAGE, content=None):
     """The non-streamed chat.completion object of a scenario."""
     if scenario == "tool_call":
         message, finish = {"role": "assistant", "content": "", "tool_calls": [tool_call()]}, "tool_calls"
@@ -129,7 +157,7 @@ def completion(scenario, model, usage=USAGE):
     elif scenario == "stream":
         message, finish = {"role": "assistant", "content": "".join(STREAM_PARTS)}, "stop"
     else:
-        message, finish = {"role": "assistant", "content": "OK"}, "stop"
+        message, finish = {"role": "assistant", "content": "OK" if content is None else content}, "stop"
     return {"id": "fake-1", "object": "chat.completion", "created": 0, "model": model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
 
@@ -143,7 +171,7 @@ def chunk(model, delta, finish=None, usage=None):
     return body
 
 
-def stream_chunks(scenario, model, usage=USAGE):
+def stream_chunks(scenario, model, usage=USAGE, content=None):
     """The chunks of a streamed answer, in order; the last one carries finish_reason and usage."""
     if scenario == "tool_call":
         return [chunk(model, {"tool_calls": [tool_call(0)]}), chunk(model, {}, "tool_calls", usage)]
@@ -154,6 +182,8 @@ def stream_chunks(scenario, model, usage=USAGE):
     if scenario == "stream":
         parts = [chunk(model, {"content": part}) for part in STREAM_PARTS[:-1]]
         return parts + [chunk(model, {"content": STREAM_PARTS[-1]}, "stop", usage)]
+    if content is not None:
+        return [chunk(model, {"content": content}, "stop", usage)]
     return [chunk(model, {"content": "O"}), chunk(model, {"content": "K"}, "stop", usage)]
 
 
@@ -259,6 +289,10 @@ class FakeMistral:
         return [entry for entry in self.snapshot()
                 if entry["method"] == "POST" and entry["path"] == SPEECH_PATH]
 
+    def voices_gets(self):
+        return [entry for entry in self.snapshot()
+                if entry["method"] == "GET" and entry["path"].split("?", 1)[0] == VOICES_PATH]
+
     def transcription_posts(self):
         return [entry for entry in self.snapshot()
                 if entry["method"] == "POST" and entry["path"] == TRANSCRIPTIONS_PATH]
@@ -315,6 +349,9 @@ def make_handler(fake):
             if fake.sign_in is not None and path == SIGN_IN_STATUS_PATH:
                 self.send_sign_in_status()
                 return
+            if path == VOICES_PATH:
+                self.send_json(200, DEFAULT_VOICES_RESPONSE)
+                return
             if path == BILLING_SUBSCRIPTION_PATH:
                 number = fake.next_extras_call()
                 if self.maybe_fail_extras(number):
@@ -359,6 +396,8 @@ def make_handler(fake):
                     self.send_json(429, RATE_LIMIT_BODY)
                 elif fake.scenario == "drop":
                     self.drop(False, DEFAULT_MODEL)
+                elif isinstance(request, dict) and request.get("stream") is True:
+                    self.send_speech_stream()
                 else:
                     self.send_json(200, {"audio_data": base64.b64encode(fake.audio_bytes).decode("ascii")})
                 return
@@ -391,16 +430,21 @@ def make_handler(fake):
             stream = request.get("stream") is True
             model = request.get("model") or DEFAULT_MODEL
             scenario = fake.scenario
+            resp_fmt = request.get("response_format")
+            content = None
+            if (scenario == "text" and isinstance(resp_fmt, dict)
+                    and resp_fmt.get("type") in ("json_object", "json_schema")):
+                content = '{"ok": true}'
             if scenario == "429_always" or (scenario == "429_once" and number == 1):
                 self.send_json(429, RATE_LIMIT_BODY)
             elif scenario == "drop":
                 self.drop(stream, model)
             elif stream:
-                self.send_stream(scenario, model)
+                self.send_stream(scenario, model, content=content)
             elif scenario == "slow" and fake.stopping.wait(SLOW_ANSWER_DELAY):
                 return
             else:
-                self.send_json(200, completion(scenario, model, fake.answer_usage()))
+                self.send_json(200, completion(scenario, model, fake.answer_usage(), content=content))
 
         def send_json(self, status, payload):
             data = json.dumps(payload).encode("utf-8")
@@ -445,17 +489,38 @@ def make_handler(fake):
                 return False
             return True
 
-        def send_stream(self, scenario, model):
+        def send_stream(self, scenario, model, content=None):
             try:
                 self.start_stream()
             except OSError:
                 return
-            for index, event in enumerate(stream_chunks(scenario, model, fake.answer_usage())):
+            for index, event in enumerate(stream_chunks(scenario, model, fake.answer_usage(), content=content)):
                 if index and scenario == "slow" and fake.stopping.wait(SLOW_CHUNK_GAP):
                     return
                 if not self.write_chunk(sse(event)):
                     return
             if self.write_chunk(b"data: [DONE]\n\n"):
+                self.write_chunk(b"")
+
+        def send_speech_stream(self):
+            """Emit SpeechStreamEvents SSE frames (mistralai's EventStreamAsync uses sentinel=None)."""
+            try:
+                self.start_stream()
+            except OSError:
+                return
+            for raw_chunk in FAKE_STREAM_AUDIO_CHUNKS:
+                event = {
+                    "type": "speech.audio.delta",
+                    "audio_data": base64.b64encode(raw_chunk).decode("ascii"),
+                }
+                frame = f"event: speech.audio.delta\ndata: {json.dumps(event)}\n\n".encode("utf-8")
+                if not self.write_chunk(frame):
+                    return
+            done = {
+                "type": "speech.audio.done",
+                "usage": {"prompt_tokens": 5, "completion_tokens": 10, "total_tokens": 15},
+            }
+            if self.write_chunk(f"event: speech.audio.done\ndata: {json.dumps(done)}\n\n".encode("utf-8")):
                 self.write_chunk(b"")
 
         def drop(self, stream, model):
