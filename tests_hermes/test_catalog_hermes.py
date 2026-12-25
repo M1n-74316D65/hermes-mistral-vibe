@@ -461,7 +461,7 @@ class ProfileShapeTest(CatalogCase):
                       if callable(value) and not name.startswith("__") and hasattr(ProviderProfile, name)}
         self.assertEqual(overridden, {"create_client", "get_model_context_length", "resolve_aux_model",
                                       "discover_models", "fetch_models", "invalidate_catalog_cache",
-                                      "build_api_kwargs_extras"})
+                                      "build_api_kwargs_extras", "fetch_account_usage"})
         kept = ("picker_catalog", "static_models", "catalog_credential_files", "model_capabilities",
                 "live_context_length")
         self.assertEqual(len(kept), 5)
@@ -504,7 +504,9 @@ class ProfileShapeTest(CatalogCase):
                                     "signup_url", "env_vars", "base_url", "auth_type", "process_command",
                                     "process_args", "login_args", "supports_health_check", "supports_vision",
                                     "supports_streaming", "forwards_max_tokens", "fallback_models",
-                                    "model_aliases", "classify_api_error"})
+                                    "model_aliases", "classify_api_error", "account_card", "account_status",
+                                    "start_device_login", "poll_device_login", "save_device_login",
+                                    "disconnect_account", "auth_handler"})
         values = {keyword.arg: keyword.value for keyword in calls[0].keywords}
         self.assertEqual(ast.literal_eval(values["fallback_models"]), ("mistral-large-4-0",))
         self.assertIs(ast.literal_eval(values["forwards_max_tokens"]), True)

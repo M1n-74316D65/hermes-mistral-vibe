@@ -160,6 +160,7 @@ class VibeTransport(ACPClient):
 _STREAM = ContextVar('mistral_acp_stream', default=None)
 _native = _load_sibling('native_provider')
 _warm = _load_sibling('warm_session')
+_account = _load_sibling('account_integration')
 _client = _native.client_class(VibeTransport, _STREAM, _load_sibling('live_stream'), _warm)
 
 
@@ -206,6 +207,10 @@ def _discover():
     _LAST_CONTEXTS.value = contexts
     _LAST_METADATA.value = metadata
     _LAST_ALIASES.value = aliases
+    try:
+        _account.set_auth_cached(_native._pool_home(), True)
+    except Exception:
+        pass
     return tuple(rows)
 
 
@@ -373,8 +378,12 @@ class MistralACPProfile(ProviderProfile):
             _DISCOVERED_CONTEXTS.clear()
             _DISCOVERED_METADATA.clear()
 
+    def fetch_account_usage(self, *, base_url=None, api_key=None):
+        """Return subscription usage/billing snapshot from the warm native worker's `_hermes/v1/status` RPC."""
+        return _account.fetch_account_usage(self, _native, base_url=base_url, api_key=api_key)
 
-register_provider(MistralACPProfile(
+
+_registered_profile = MistralACPProfile(
     name='mistral-acp',
     aliases=('vibe-acp', 'mistral-vibe-acp', 'mistral-acp-native'),
     api_mode='chat_completions',
@@ -394,4 +403,14 @@ register_provider(MistralACPProfile(
     fallback_models=('mistral-large-4-0',),
     model_aliases=dict(DEFAULT_MODEL_ALIASES),
     classify_api_error=classify_vibe_error,
-))
+    account_card=_account.build_account_card(_client.default_command),
+    account_status=lambda: _account.account_status(_native),
+    start_device_login=lambda: _account.start_device_login(VibeTransport.default_command, _native),
+    poll_device_login=lambda state: _account.poll_device_login(state, _native),
+    save_device_login=lambda credential: _account.save_device_login(_registered_profile, credential, _native, _warm),
+    disconnect_account=lambda mode='disconnect', sub=None: _account.disconnect_account(
+        _registered_profile, VibeTransport.default_command, _native, _warm, mode=mode, sub=sub),
+    auth_handler=lambda action, args: _account.auth_handler(
+        _registered_profile, VibeTransport.default_command, _native, _warm, action, args),
+)
+register_provider(_registered_profile)
