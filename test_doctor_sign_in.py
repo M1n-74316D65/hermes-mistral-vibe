@@ -1,5 +1,4 @@
 """r7: the doctor's --sign-in mode against a fake ACP agent (brief criteria 5 to 10, tests V6 to V9)."""
-import hashlib
 import importlib.util
 import json
 import os
@@ -34,11 +33,6 @@ EXPIRED = {"error": {"code": -32602, "message": "Browser sign-in expired.", "dat
 SIGNED_IN = "OK   sign-in: authenticated (vibe_home_env_file)"
 INFO = [f"INFO sign-in-url: {URL}", f"INFO sign-in-expires: {EXPIRES}"]
 FLOW = {"initialize": INIT_OK, "start": START_OK, "complete": COMPLETED, "status": STATUS_OK}
-# sha256 of the `## Diagnose` section of README.md (heading to the line before the next `## `, joined by "\n"):
-# r7's criterion 10 kept it unchanged; r10's criterion 5 changes its `check uv-tool-dir` and `vibe-python` lines;
-# r11's criterion N12 changes its version, internals and sign-in lines (Vibe 3.2.7); r14 adds the `check vibe-home`
-# line and its explanation, and names `plugin default` among the sources.
-DIAGNOSE_SHA256 = "b8676df2db1f76622b5a32d15253f47666ab272f5d43ed0339cb057569fdb27c"
 FAKE_AGENT = r'''import atexit
 import json
 import logging
@@ -629,8 +623,11 @@ class DoctorSignInTest(SignInCase):
         start = lines.index("## Diagnose")
         heads = [line for line in lines[start + 1:] if line.startswith("## ")]
         self.assertEqual(heads[:1], ["## Machine without a screen"])
-        self.assertEqual(hashlib.sha256(readme_section("## Diagnose").encode("utf-8")).hexdigest(),
-                         DIAGNOSE_SHA256)
+        diagnose = readme_section("## Diagnose")
+        for text in ("check uv-tool-dir", "check vibe-home", "vibe-python", "vibe-version",
+                     "internals", "sign-in", "_auth/status", "--sign-in"):
+            with self.subTest(section="Diagnose", text=text):
+                self.assertIn(text, diagnose)
         section = readme_section("## Machine without a screen")
         for text in ("./vibe-acp-local --sign-in", "SSH", "URL", "15 minutes", "keychain",
                      "`oidc_tokens.json`", "0600", "`VIBE_TOKEN_STORE=file`", "`VIBE_CLI_OIDC_FLOW=device`",

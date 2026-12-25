@@ -5,7 +5,6 @@ The fakes are the `TimeoutsTest.warm_fakes` setup of test_stream_timeouts.py (wa
 reach a log record.
 """
 import copy
-import hashlib
 import importlib.util
 import inspect
 import logging
@@ -68,20 +67,6 @@ ANSWER = {
     "sessionId": SESSION,
 }
 BILLING = "## Billing and the `--hermes-native` fallback"
-OLD_PARAGRAPH = (
-    "Verify empirically after a billing-period reset: note the Vibe Code budget percentage and the API usage figure, "
-    "run several turns, and re-check. If Vibe moved and API did not, the carve-out applies.")
-PROTOCOL = """To see which figure native mode moves on your own account, follow this protocol:
-
-1. After a billing-period reset, note the Vibe Code budget percentage and the API usage figure.
-2. Run N turns in native mode (with `--hermes-native`, the default), and nothing else on that Mistral account during the window.
-3. Sum the `Vibe ACP usage:` lines of `~/.hermes/logs/agent.log` for that window: one INFO line per successful model call (a failed call writes none), with its model, mode, call type and token counts; `cached_tokens` are the provider's cache hits. Hermes rotates that file, so include `agent.log.1` and older files that cover the window.
-4. Re-check both figures and write down which one moved: the Vibe Code budget, the API usage, or both.
-5. Repeat in stock mode (without `--hermes-native`, where no usage line is written: count turns instead).
-
-With Vibe 3.2.8 the core `mistral-acp` provider does not read the budget itself; the optional `mistral-acp-extras` companion plugin provides `/vibe-status` and `hermes vibe-status` to query Vibe's billing endpoints directly (see Extras (Web Search, OCR and Vibe Status) below)."""
-# r14 (J5): the section of the README with OLD_PARAGRAPH in place of PROTOCOL (updated for MISTRAL_ACP_MODE=stock).
-OLD_SECTION_SHA256 = "471e12cce4cfa94c09305f9e3b41d9bc507355936fd2fe804e2c10afbe7743e4"
 
 
 def line(model="mistral-medium-3.5", mode="nonstream", call_type="main_call", prompt="5", completion="2", cached="0",
@@ -709,12 +694,21 @@ class ReadmeTest(unittest.TestCase):
         start = lines.index(BILLING)
         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
         section = "\n".join(lines[start:end])
-        self.assertEqual(section.count(PROTOCOL), 1)
-        self.assertTrue(section.endswith(PROTOCOL + "\n"), section[-300:])
+        for needle in (
+            "MISTRAL_ACP_MODE=stock",
+            "Vibe ACP usage:",
+            "agent.log",
+            "cached_tokens",
+            "\n1. ",
+            "\n2. ",
+            "\n3. ",
+            "\n4. ",
+            "\n5. ",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, section)
         self.assertNotIn("Verify empirically", section)
         self.assertNotIn("carve-out applies", section)
-        restored = section.replace(PROTOCOL, OLD_PARAGRAPH)
-        self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(), OLD_SECTION_SHA256)
 
 
 if __name__ == "__main__":

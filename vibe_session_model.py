@@ -8,7 +8,7 @@ import sys
 
 
 SUPPORTED_VERSION = "3.2.8"
-VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
+VALIDATED_VERSIONS = (SUPPORTED_VERSION, "3.2.9")
 # Every Vibe internal this launcher and vibe_native_completion.py patch or call, as "<module>:<attribute path>".
 # doctor.py reads this list too.
 REQUIRED_SYMBOLS = (
@@ -46,6 +46,14 @@ REQUIRED_SYMBOLS = (
     "vibe.app_server.web_tools._web_search:parse_web_search_response",
     "vibe.app_server._billing:SubscriptionResult",
     "vibe.app_server._billing:BudgetResult",
+    "mistralai.client.chat:Chat.complete_async",
+    "mistralai.client.chat:Chat.stream_async",
+    "vibe.core.config._model_aliases:build_alias_index",
+    "vibe.app_server.web_tools._web_fetch:WebFetchArgs",
+    "vibe.app_server.web_tools._web_fetch:WebFetchError",
+    "vibe.app_server.web_tools._web_fetch:resolved_web_fetch_config",
+    "vibe.app_server.web_tools._web_fetch:run_web_fetch",
+    "mistralai.extra.realtime:UnknownRealtimeEvent",
 )
 INFO_FLAGS = ("--setup", "--help", "-h", "--version", "-v")
 # The exit status of this file run as a script when main() refuses to start Vibe: the plugin reports it to Hermes

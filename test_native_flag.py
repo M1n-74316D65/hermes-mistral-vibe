@@ -20,6 +20,8 @@ MODULE_NAMES = (
     "mistralai.client", "mistralai.client.errors", "mistralai.client.utils",
     "mistralai.client.utils.retries", "vibe.utils", "vibe.utils.http", "httpx2",
     "vibe.app_server.web_tools", "vibe.app_server.web_tools._web_search", "vibe.app_server._billing",
+    "mistralai.client.chat", "vibe.core", "vibe.core.config", "vibe.core.config._model_aliases",
+    "vibe.app_server.web_tools._web_fetch", "mistralai.extra", "mistralai.extra.realtime",
 )
 START_ENV = {
     "MISTRAL_API_KEY": KEY, "DEBUG_MODE": "1", "VIBE_ENABLE_TELEMETRY": "true",

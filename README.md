@@ -69,7 +69,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 34 of 34 present
+OK   internals: 42 of 42 present
 OK   sign-in: authenticated (os_keyring)
 ```
 
@@ -93,7 +93,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (MISTRAL_ACP_VIBE_HOME)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 34 of 34 present
+OK   internals: 42 of 42 present
 INFO sign-in-url: https://…
 INFO sign-in-code: ABCD-EFGH
 INFO sign-in-expires: 2026-12-19T14:25:47Z
@@ -112,7 +112,7 @@ check uv-tool-dir: /Users/you/.local/share/hermes-mistral-acp/tools (plugin defa
 check vibe-home: /Users/you/.local/share/hermes-mistral-acp/vibe-home (plugin default)
 OK   vibe-python: /Users/you/.local/share/hermes-mistral-acp/tools/mistral-vibe/bin/python
 OK   vibe-version: 3.2.8 (validated)
-OK   internals: 34 of 34 present
+OK   internals: 42 of 42 present
 OK   sign-out: signed out
 ```
 

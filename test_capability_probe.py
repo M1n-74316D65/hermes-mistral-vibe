@@ -43,6 +43,14 @@ REQUIRED = (
     "vibe.app_server.web_tools._web_search:parse_web_search_response",
     "vibe.app_server._billing:SubscriptionResult",
     "vibe.app_server._billing:BudgetResult",
+    "mistralai.client.chat:Chat.complete_async",
+    "mistralai.client.chat:Chat.stream_async",
+    "vibe.core.config._model_aliases:build_alias_index",
+    "vibe.app_server.web_tools._web_fetch:WebFetchArgs",
+    "vibe.app_server.web_tools._web_fetch:WebFetchError",
+    "vibe.app_server.web_tools._web_fetch:resolved_web_fetch_config",
+    "vibe.app_server.web_tools._web_fetch:run_web_fetch",
+    "mistralai.extra.realtime:UnknownRealtimeEvent",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
@@ -50,6 +58,8 @@ REQUIRED_MODULES = (
     "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
     "mistralai.client.errors", "httpx2", "mistralai.client", "mistralai.client.utils.retries",
     "vibe.utils.http", "vibe.app_server.web_tools._web_search", "vibe.app_server._billing",
+    "mistralai.client.chat", "vibe.core.config._model_aliases",
+    "vibe.app_server.web_tools._web_fetch", "mistralai.extra.realtime",
 )
 # The modules main() itself imports (no other Vibe module): mocked by launch().
 MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
@@ -63,11 +73,11 @@ SAFE_ENV = {
     "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
 REFUSED_2245 = (
-    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8). "
+    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8, 3.2.9). "
     "Install 3.2.8, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
 )
 WARNING_2245 = (
-    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8); "
+    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8, 3.2.9); "
     "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1."
 )
 
@@ -192,18 +202,18 @@ def launch(argv, env, fake, installed="3.2.8"):
 class CapabilityProbeTest(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(vibe_session_model.SUPPORTED_VERSION, "3.2.8")
-        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("3.2.8",))
+        self.assertEqual(vibe_session_model.VALIDATED_VERSIONS, ("3.2.8", "3.2.9"))
         self.assertIsInstance(vibe_session_model.VALIDATED_VERSIONS, tuple)
         self.assertEqual(vibe_session_model.REQUIRED_SYMBOLS, REQUIRED)
         self.assertIsInstance(vibe_session_model.REQUIRED_SYMBOLS, tuple)
-        self.assertEqual(len(REQUIRED), 34)
+        self.assertEqual(len(REQUIRED), 42)
         self.assertIs(vibe_session_model.import_module, importlib.import_module)
 
     def test_all_present(self):
         fake = build_import()
         self.assertEqual(probe(fake), [])
         self.assertEqual(sorted(set(fake.calls)), sorted(REQUIRED_MODULES))
-        self.assertEqual(len(REQUIRED_MODULES), 16)
+        self.assertEqual(len(REQUIRED_MODULES), 20)
 
     def test_missing_module_lists_its_entries(self):
         fake = build_import(errors={"acp.schema": ImportError("gone")})
@@ -283,7 +293,7 @@ class CapabilityProbeTest(unittest.TestCase):
                 run = refuse(["--hermes-native"], dict(START_ENV), fake, installed=installed)
                 self.assertEqual(
                     str(run.error),
-                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 3.2.8). "
+                    f"Mistral Vibe {installed} is not validated with this plugin (validated: 3.2.8, 3.2.9). "
                     "Install 3.2.8, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it.",
                 )
                 self.assertEqual(fake.calls, [])
@@ -312,6 +322,17 @@ class CapabilityProbeTest(unittest.TestCase):
                 run.vibe_main.assert_called_once_with()
                 self.assertEqual(run.env, SAFE_ENV)
 
+    def test_vibe_329_validated_without_allow_env(self):
+        for argv in (["--hermes-native"], []):
+            with self.subTest(argv=argv):
+                fake = build_import()
+                run = launch(argv, dict(START_ENV), fake, installed="3.2.9")
+                self.assertIsNone(run.error)
+                self.assertEqual(run.stderr, "")
+                self.assertEqual(sorted(set(fake.calls)), sorted(REQUIRED_MODULES))
+                run.vibe_main.assert_called_once_with()
+                self.assertEqual(run.env, SAFE_ENV)
+
     def test_info_flags_skip_probe(self):
         for flag in INFO_FLAGS:
             with self.subTest(flag=flag):
@@ -333,7 +354,7 @@ class CapabilityProbeTest(unittest.TestCase):
                     str(run.error),
                     "Mistral Vibe 3.2.8 lacks internals this plugin needs: "
                     "vibe.app_server._unified_harness_backend_adapter:UnifiedHarnessBackendAdapter._start_mcp_discovery "
-                    "(validated: 3.2.8).",
+                    "(validated: 3.2.8, 3.2.9).",
                 )
                 self.assertEqual(run.blocked, [])
                 self.assertEqual(run.env, START_ENV)
@@ -348,7 +369,7 @@ class CapabilityProbeTest(unittest.TestCase):
             str(run.error),
             "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
             "acp.schema:AgentMessageChunk, acp.schema:AgentThoughtChunk, acp.schema:TextContentBlock "
-            "(validated: 3.2.8).",
+            "(validated: 3.2.8, 3.2.9).",
         )
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.blocked, [])
@@ -361,7 +382,7 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertTrue(str(run.error).startswith("Mistral Vibe is not installed for this Python"))
         self.assertEqual(
             str(run.error),
-            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8.",
+            f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8, 3.2.9.",
         )
         self.assertEqual(fake.calls, [])
         self.assertEqual(run.blocked, [])

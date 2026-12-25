@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 KEY = "KEYMARK-not-a-real-provider-key"
 OTHER = "KEYMARK-other-home-not-a-real-key"
 PYTHON_PREFIX = "OK   vibe-python: "
-CHECKS_OK = ["OK   vibe-version: 3.2.8 (validated)", "OK   internals: 34 of 34 present"]
+CHECKS_OK = ["OK   vibe-version: 3.2.8 (validated)", "OK   internals: 42 of 42 present"]
 CONFIG = "enable_update_checks = false\nenable_telemetry = false\n"
 SKIPPED = {"logs", "vibehistory", "crash-reports"}
 OTHER_PROVIDER_CONFIG = CONFIG + """active_model = "other-model"

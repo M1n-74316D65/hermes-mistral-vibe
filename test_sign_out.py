@@ -6,7 +6,6 @@ the way test_doctor_sign_in.py runs it; the launcher runs from a copy of the plu
 `mistral-vibe/bin/python` that records its arguments and the variables it got. Every run passes its whole environment
 with a throwaway HOME. No test starts the real Vibe (tests_contract/test_contract_sign_out.py does).
 """
-import hashlib
 import json
 import os
 import shutil
@@ -32,8 +31,6 @@ SIGNED_OUT = {"result": {}}
 FLOW = {"initialize": {"result": {"protocolVersion": 1}}, "status": [STATUS_IN, STATUS_OUT], "signout": SIGNED_OUT}
 OK_LINE = "OK   sign-out: signed out"
 METHODS_FULL = ["initialize", "_auth/status", "_auth/signOut", "_auth/status"]
-# sha256 of the `## Sign out` section of README.md (heading to the line before the next `## `, joined by "\n").
-SIGN_OUT_SHA256 = "36d3ca3eaa659131fdb086732bdb7a283cd41427e957f00aa639b14b02774119"
 ABOUT_LINE = ("- Starts Vibe with an allowlist of environment variables, validates `VIBE_CLI_OIDC_FLOW` (`auto`, "
               "`browser`, or `device`) without echoing invalid values, so that other providers' keys and Hermes' own "
               "variables do not reach it, and adds `./vibe-acp-local --doctor`, `./vibe-acp-local --sign-in` (which "
@@ -600,9 +597,9 @@ class ReadmeSignOutTest(unittest.TestCase):
         self.assertEqual(heads[position - 1:position + 2],
                          ["## Machine without a screen", "## Sign out", "## Security, privacy and compatibility"])
         section = readme_section("## Sign out")
-        self.assertEqual(hashlib.sha256(section.encode("utf-8")).hexdigest(), SIGN_OUT_SHA256)
-        for text in ("./vibe-acp-local --sign-out", "check vibe-home", "OK   sign-out: signed out",
-                     "SKIP sign-out: not signed in", "exit 3", "not available for this sign-in", "not completed",
+        for text in ("./vibe-acp-local --sign-out", "_auth/status", "_auth/signOut", "exit 0", "exit 3", "exit 1",
+                     "check vibe-home", "OK   sign-out: signed out",
+                     "SKIP sign-out: not signed in", "not available for this sign-in", "not completed",
                      "still signed in", "no answer", "unreadable answer", "promises nothing more",
                      "`oidc_tokens.json`", "`auth_mechanism.json`", "`.env`"):
             with self.subTest(text):

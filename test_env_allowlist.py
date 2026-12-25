@@ -55,6 +55,14 @@ REQUIRED = (
     "vibe.app_server.web_tools._web_search:parse_web_search_response",
     "vibe.app_server._billing:SubscriptionResult",
     "vibe.app_server._billing:BudgetResult",
+    "mistralai.client.chat:Chat.complete_async",
+    "mistralai.client.chat:Chat.stream_async",
+    "vibe.core.config._model_aliases:build_alias_index",
+    "vibe.app_server.web_tools._web_fetch:WebFetchArgs",
+    "vibe.app_server.web_tools._web_fetch:WebFetchError",
+    "vibe.app_server.web_tools._web_fetch:resolved_web_fetch_config",
+    "vibe.app_server.web_tools._web_fetch:run_web_fetch",
+    "mistralai.extra.realtime:UnknownRealtimeEvent",
 )
 REQUIRED_MODULES = (
     "acp", "acp.schema", "vibe.acp.entrypoint", "vibe.acp.agent", "vibe.acp.exceptions",
@@ -62,6 +70,8 @@ REQUIRED_MODULES = (
     "mistralai_vibe_local_harness.vibe.adapters.mistral", "mistralai_vibe_local_harness.protocol",
     "mistralai.client.errors", "httpx2", "mistralai.client", "mistralai.client.utils.retries",
     "vibe.utils.http", "vibe.app_server.web_tools._web_search", "vibe.app_server._billing",
+    "mistralai.client.chat", "vibe.core.config._model_aliases",
+    "vibe.app_server.web_tools._web_fetch", "mistralai.extra.realtime",
 )
 # The modules main() itself imports (no other Vibe module): mocked by launch().
 MODULE_NAMES = ("vibe", "vibe.acp", "vibe.acp.entrypoint", "vibe.acp.agent")
@@ -75,11 +85,11 @@ SAFE_ENV = {
     "VIBE_TOKEN_STORE": "file", "VIBE_TEST_DISABLE_KEYRING": "1",
 }
 REFUSED_2245 = (
-    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8). "
+    "Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8, 3.2.9). "
     "Install 3.2.8, or set MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1 to try it."
 )
 WARNING_2245 = (
-    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8); "
+    "Warning: Mistral Vibe 2.24.5 is not validated with this plugin (validated: 3.2.8, 3.2.9); "
     "running because MISTRAL_ACP_ALLOW_UNVALIDATED_VIBE=1."
 )
 # The allowlisted variables of the start environment, with values the launch must keep unchanged.
@@ -278,7 +288,7 @@ class EnvAllowlistTest(unittest.TestCase):
                 self.assertIsInstance(run.error, SystemExit)
                 self.assertEqual(
                     str(run.error),
-                    f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8.",
+                    f"Mistral Vibe is not installed for this Python ({sys.executable}). Validated: 3.2.8, 3.2.9.",
                 )
                 self.assertEqual(run.env, START)
                 self.assertEqual(run.stderr, "")
@@ -296,7 +306,7 @@ class EnvAllowlistTest(unittest.TestCase):
                 self.assertEqual(
                     str(run.error),
                     "Mistral Vibe 3.2.8 lacks internals this plugin needs: "
-                    "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.8).",
+                    "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.8, 3.2.9).",
                 )
                 self.assertEqual(run.env, START)
                 self.assertEqual(run.stderr, "")
@@ -309,7 +319,7 @@ class EnvAllowlistTest(unittest.TestCase):
             self.assertEqual(
                 str(run.error),
                 "Mistral Vibe 2.24.5 lacks internals this plugin needs: "
-                "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.8).",
+                "mistralai_vibe_local_harness.protocol:RustMessage (validated: 3.2.8, 3.2.9).",
             )
             self.assertEqual(run.env, env)
             self.assertEqual(run.stderr, "")

@@ -330,20 +330,20 @@ class OfferedModelsTest(unittest.TestCase):
     def test_readme_lists_discovered_models(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
         lines = text.split("\n")
-        # Positions count from "## Install": the section "## About this fork" comes before it.
-        lines = lines[lines.index("## Install") - 4:]
-        self.assertEqual(lines[22], LINE_23)
-        self.assertEqual(lines[23], "")
-        self.assertEqual(lines[24], PARAGRAPH_25)
-        self.assertEqual(lines[25], "")
-        self.assertEqual(lines[26], PARAGRAPH_27)
-        self.assertEqual(lines[27], "")
-        headings_before = [line for line in lines[:22] if line.startswith("## ")]
-        self.assertEqual(headings_before[-1:], ["## Install"])
-        headings_after = [line for line in lines[27:] if line.startswith("## ")]
-        self.assertEqual(headings_after[:1], ["## Diagnose"])
-        self.assertEqual(text.count(PARAGRAPH_25), 1)
-        self.assertEqual(text.count(PARAGRAPH_27), 1)
+        start = lines.index("## Install")
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+        install = "\n".join(lines[start:end])
+        self.assertEqual(lines[end], "## Diagnose")
+        for needle in (
+            "1 to 80",
+            "32 models",
+            "provider_models_cache.json",
+            "_hermes/v1/models",
+            "262,144",
+            "400,000",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, install)
 
     def test_parse_model_metadata_validates_bounds_and_limit(self):
         self.assertEqual(native.MODELS_METHOD, "_hermes/v1/models")

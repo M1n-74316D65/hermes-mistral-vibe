@@ -229,14 +229,18 @@ class DoctorFunctionsTest(unittest.TestCase):
         )
         version_of.assert_called_once_with("mistral-vibe")
         self.assertEqual(
+            self.doctor.check_version(Mock(return_value="3.2.9")),
+            ("OK", "vibe-version", "3.2.9 (validated)"),
+        )
+        self.assertEqual(
             self.doctor.check_version(Mock(return_value="2.24.5")),
-            ("FAIL", "vibe-version", "2.24.5 (validated: 3.2.8)"),
+            ("FAIL", "vibe-version", "2.24.5 (validated: 3.2.8, 3.2.9)"),
         )
         for near in ("3.2.7", "3.2.80", "3.2.8.post1", "3.2", "3.2.8 "):
             with self.subTest(installed=near):
                 self.assertEqual(
                     self.doctor.check_version(Mock(return_value=near)),
-                    ("FAIL", "vibe-version", f"{near} (validated: 3.2.8)"),
+                    ("FAIL", "vibe-version", f"{near} (validated: 3.2.8, 3.2.9)"),
                 )
         self.assertEqual(
             self.doctor.check_version(Mock(side_effect=PackageNotFoundError("mistral-vibe"))),
@@ -247,7 +251,7 @@ class DoctorFunctionsTest(unittest.TestCase):
         probe = Mock(return_value=[])
         self.assertEqual(
             self.doctor.check_internals(probe),
-            ("OK", "internals", "34 of 34 present"),
+            ("OK", "internals", "42 of 42 present"),
         )
         probe.assert_called_once_with()
         missing = ["mistralai.client.errors:MistralError", "httpx2:TransportError"]
@@ -369,7 +373,7 @@ class DoctorFilesTest(unittest.TestCase):
             "check uv-tool-dir:",
             "vibe-python",
             "OK   vibe-version: 3.2.8 (validated)",
-            "OK   internals: 34 of 34 present",
+            "OK   internals: 42 of 42 present",
             "OK   sign-in: authenticated",
             "FAIL",
             "SKIP",

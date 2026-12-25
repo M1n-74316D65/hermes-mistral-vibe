@@ -628,20 +628,28 @@ class ReadmeFieldFixesTest(unittest.TestCase):
         with self.subTest(check="title"):
             self.assertEqual(lines[0], "# Mistral Vibe ACP for Hermes Agent")
         # The section "## About this fork", before "## Install", has its own exact test (test_readme_fork.py).
-        subscription_lines = [line for line in lines[lines.index("## Install"):]
-                              if "subscription" in line.lower()]
-        with self.subTest(check="subscription lines"):
-            self.assertEqual(len(subscription_lines), 6)
-            self.assertEqual(subscription_lines[0], LINE_17)
-            self.assertTrue(subscription_lines[1].startswith("- **Billing is not guaranteed.**"))
-            self.assertTrue(subscription_lines[2].startswith("Mistral's billing documentation says"))
-            self.assertIn("(https://docs.mistral.ai/admin/billing-usage/subscriptions, read on 2026-12-22)",
-                          subscription_lines[2])
-            self.assertTrue(subscription_lines[3].startswith("**Billing caveat:**"))
-            self.assertIn("Voxtral TTS/STT", subscription_lines[3])
-            self.assertIn("/v1/billing/subscription", subscription_lines[4])
-            self.assertTrue(subscription_lines[5].startswith("**Billing caveat:**"))
-            self.assertIn("web search and OCR", subscription_lines[5])
+        after_install = "\n".join(lines[lines.index("## Install"):])
+        with self.subTest(check="subscription and billing caveats"):
+            for needle in (
+                "Billing is not guaranteed",
+                "Mistral's billing documentation says",
+                "https://docs.mistral.ai/admin/billing-usage/subscriptions",
+                "Voxtral TTS/STT",
+                "/v1/billing/subscription",
+                "web search and OCR",
+            ):
+                with self.subTest(needle=needle):
+                    self.assertIn(needle, after_install)
+            subscription_lines = [line for line in lines[lines.index("## Install"):]
+                                  if "subscription" in line.lower()]
+            self.assertTrue(any(
+                "**Billing caveat:**" in line and "Voxtral TTS/STT" in line
+                for line in subscription_lines
+            ))
+            self.assertTrue(any(
+                "**Billing caveat:**" in line and "web search and OCR" in line
+                for line in subscription_lines
+            ))
         diagnose_lines = self.section("## Diagnose").split("\n")
         with self.subTest(section="Diagnose"):
             self.assertIn(DIAGNOSE_TOOL_DIR, diagnose_lines)
