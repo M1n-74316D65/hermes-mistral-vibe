@@ -440,11 +440,18 @@ def make_handler(fake):
             elif scenario == "drop":
                 self.drop(stream, model)
             elif stream:
-                self.send_stream(scenario, model, content=content)
+                if content is None:
+                    self.send_stream(scenario, model)
+                else:
+                    self.send_stream(scenario, model, content=content)
             elif scenario == "slow" and fake.stopping.wait(SLOW_ANSWER_DELAY):
                 return
             else:
-                self.send_json(200, completion(scenario, model, fake.answer_usage(), content=content))
+                if content is None:
+                    payload = completion(scenario, model, fake.answer_usage())
+                else:
+                    payload = completion(scenario, model, fake.answer_usage(), content=content)
+                self.send_json(200, payload)
 
         def send_json(self, status, payload):
             data = json.dumps(payload).encode("utf-8")
