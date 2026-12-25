@@ -238,3 +238,47 @@ class StableCommandKeyTest(unittest.TestCase):
     def test_empty_is_passthrough(self):
         from native_provider import stable_command_key
         self.assertIsNone(stable_command_key(None))
+
+
+class ParseModelAliasesTest(unittest.TestCase):
+    def test_valid_and_filtering_rules(self):
+        from native_provider import parse_model_aliases
+        offered = {'mistral-5-0-flash', 'mistral-5-0-nano', 'mistral-large-4-0'}
+        payload = {
+            'aliases': {
+                'mistral-5-flash': 'mistral-5-0-flash',
+                'mistral-5-nano': 'mistral-5-0-nano',
+                'mistral-5-0-flash': 'mistral-5-0-nano',  # collides with offered id
+                'self-alias': 'self-alias',  # key == value
+                'missing-target': 'not-offered-model',  # target not in offered
+                'bad alias!': 'mistral-5-0-flash',  # invalid key regex
+                'good-key': 'bad target!',  # invalid value regex
+                'x' * 81: 'mistral-5-0-flash',  # key > 80 chars
+                'trail\n': 'mistral-5-0-flash',  # trailing newline rejected
+                'non-str-val': 123,
+                123: 'mistral-5-0-flash',
+            }
+        }
+        parsed = parse_model_aliases(payload, offered_ids=offered)
+        self.assertEqual(parsed, {
+            'mistral-5-flash': 'mistral-5-0-flash',
+            'mistral-5-nano': 'mistral-5-0-nano',
+        })
+        # Without offered_ids, missing-target is allowed, self/invalid still dropped.
+        unfiltered = parse_model_aliases(payload)
+        self.assertEqual(unfiltered['missing-target'], 'not-offered-model')
+        self.assertNotIn('self-alias', unfiltered)
+        self.assertNotIn('bad alias!', unfiltered)
+        self.assertNotIn('trail\n', unfiltered)
+
+    def test_caps_at_64_and_handles_non_dict_inputs(self):
+        from native_provider import parse_model_aliases
+        many = {f'alias-{i:03d}': f'target-{i:03d}' for i in range(80)}
+        parsed = parse_model_aliases({'aliases': many})
+        self.assertEqual(len(parsed), 64)
+        self.assertIsNot(parsed, many)
+        for bad in (None, [], 'str', 42, {'aliases': None}, {'aliases': ['a']}, {'aliases': 'x'}):
+            with self.subTest(bad=bad):
+                self.assertEqual(parse_model_aliases(bad), {})
+        self.assertEqual(parse_model_aliases({'aliases': {'a': 'b'}}, offered_ids=set()), {})
+

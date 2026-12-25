@@ -450,7 +450,61 @@ class AudioPool:
 
 
 POOL = AudioPool()
+_DEFAULT_POOL = POOL
 atexit.register(POOL.close)
+
+
+def _find_shared_worker_lease(launcher):
+    if POOL is not _DEFAULT_POOL:
+        return None
+    if os.environ.get("MISTRAL_ACP_LAUNCHER"):
+        return None
+    try:
+        import providers
+
+        profile = providers.get_provider_profile(PROVIDER_NAME)
+    except Exception:
+        return None
+    lease_fn = getattr(profile, "lease_shared_worker", None)
+    if not callable(lease_fn):
+        return None
+    prof_cmd = _valid_launcher(getattr(profile, "process_command", None))
+    if prof_cmd is None or os.path.realpath(prof_cmd) != os.path.realpath(launcher):
+        return None
+    return lease_fn
+
+
+def _translate_shared_error(exc):
+    name = type(exc).__name__
+    if name == "VibeNotStarted":
+        return AudioNotStarted(_NOT_STARTED_MESSAGE)
+    if name == "VibeBackendError":
+        return AudioBackendError(
+            str(exc),
+            getattr(exc, "status_code", 500),
+            getattr(exc, "body", {"error": {}}),
+        )
+    if name == "VibeConnectionError":
+        return AudioConnectionError(str(exc))
+    return None
+
+
+@contextmanager
+def _lease_worker(home, launcher, deadline):
+    cwd = home if os.path.isdir(home) else None
+    lease_fn = _find_shared_worker_lease(launcher)
+    if lease_fn is not None:
+        try:
+            with lease_fn(deadline=deadline, cwd=cwd) as worker:
+                yield worker
+        except Exception as exc:
+            translated = _translate_shared_error(exc)
+            if translated is not None:
+                raise translated from None
+            raise
+        return
+    with POOL.lease((home, launcher), lambda: AudioWorker(launcher, cwd=cwd), deadline) as worker:
+        yield worker
 
 
 def call_tts(text, *, voice=None, model=None, fmt="mp3", timeout=DEFAULT_TIMEOUT):
@@ -470,8 +524,7 @@ def call_tts(text, *, voice=None, model=None, fmt="mp3", timeout=DEFAULT_TIMEOUT
         raise ValueError("Unsupported TTS audio format")
     bounded_timeout = _validate_timeout(timeout)
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: AudioWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         params = {
             "sessionId": worker.session["sessionId"],
             "text": text,
@@ -520,8 +573,7 @@ def call_stt(audio_bytes, *, file_name="audio.ogg", model=None, language=None, t
         raise ValueError("STT audio data exceeds maximum size")
     safe_name = _sanitize_file_name(file_name)
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: AudioWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         params = {
             "sessionId": worker.session["sessionId"],
             "audioBase64": b64,

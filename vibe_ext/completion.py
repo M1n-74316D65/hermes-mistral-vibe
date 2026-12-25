@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import json
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -19,6 +20,58 @@ from .common import (
     resolve_timeouts,
     stream_failure,
 )
+
+_MODEL_ALIAS_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}\Z")
+_MODEL_ALIASES_LIMIT = 64
+
+
+def _extract_model_aliases(offered_entries, offered_ids):
+    aliases_by_key = {}
+    for entry in offered_entries:
+        model_id = getattr(entry, "alias", None)
+        if not isinstance(model_id, str) or model_id not in offered_ids:
+            continue
+        raw_aliases = getattr(entry, "aliases", None)
+        if not isinstance(raw_aliases, (list, tuple)):
+            continue
+        bucket = aliases_by_key.setdefault(model_id, [])
+        for name in raw_aliases:
+            if isinstance(name, str) and _MODEL_ALIAS_RE.fullmatch(name) and name != model_id:
+                if name not in bucket:
+                    bucket.append(name)
+    if not aliases_by_key:
+        return {}
+    targets = None
+    try:
+        from vibe.core.config._model_aliases import build_alias_index
+
+        index = build_alias_index(aliases_by_key, set(offered_ids))
+        raw_targets = getattr(index, "targets", None)
+        if isinstance(raw_targets, dict):
+            targets = raw_targets
+    except Exception:
+        targets = None
+    if targets is None:
+        claims = {}
+        for key, names in aliases_by_key.items():
+            for name in names:
+                if name in offered_ids:
+                    continue
+                if name not in claims:
+                    claims[name] = key
+                elif claims[name] != key:
+                    claims[name] = None
+        targets = {name: key for name, key in claims.items() if key is not None}
+    cleaned = {}
+    for name, target in targets.items():
+        if (isinstance(name, str) and isinstance(target, str)
+                and _MODEL_ALIAS_RE.fullmatch(name) and _MODEL_ALIAS_RE.fullmatch(target)
+                and name != target and name not in offered_ids and target in offered_ids):
+            cleaned[name] = target
+            if len(cleaned) >= _MODEL_ALIASES_LIMIT:
+                break
+    return cleaned
+
 
 
 def _constant(value):
@@ -358,6 +411,8 @@ def make_completion_handlers(deps):
         current = attr_fn(config_mgr, "current")
         models = attr_fn(current, "models")
         rows = []
+        offered_entries = []
+        offered_ids = set()
         for entry in models:
             if getattr(entry, "requires", None) is not None:
                 continue
@@ -372,6 +427,8 @@ def make_completion_handlers(deps):
                 "contextLength": effective_context_length(max_ctx, compact),
                 "supportsImages": bool(supports_images),
             })
-        return {"models": rows}
+            offered_entries.append(entry)
+            offered_ids.add(alias)
+        return {"models": rows, "aliases": _extract_model_aliases(offered_entries, offered_ids)}
 
     return complete, list_models

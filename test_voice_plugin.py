@@ -533,6 +533,116 @@ class VoicePluginTest(unittest.TestCase):
         with pool.lease(("h", "l"), lambda: fresh, deadline=1e12) as leased:
             self.assertIs(leased, fresh)
 
+    def test_lease_worker_borrows_shared_profile_and_translates_errors(self):
+        from contextlib import contextmanager
+
+        launcher = self._make_exec(self.tmp / "vibe-acp-local")
+        symlink_launcher = self.tmp / "vibe-acp-link"
+        symlink_launcher.symlink_to(launcher)
+        other_launcher = self._make_exec(self.tmp / "other-vibe")
+
+        borrowed_calls = []
+        enter_exc = None
+        req_exc = None
+
+        class SharedWorker:
+            def __init__(self):
+                self.session = {"sessionId": "shared-audio"}
+
+            def request(self, method, params, *, deadline):
+                if req_exc is not None:
+                    raise req_exc
+                if method == self.audio_ref.TTS_RPC:
+                    return {"audioBase64": base64.b64encode(b"shared-mp3").decode("ascii")}
+                return {"text": "shared transcript", "model": "voxtral-mini-latest", "language": "en"}
+
+        class VibeNotStarted(RuntimeError):
+            pass
+
+        class VibeBackendError(RuntimeError):
+            def __init__(self, msg, status_code, body):
+                super().__init__(msg)
+                self.status_code = status_code
+                self.body = body
+
+        class VibeConnectionError(RuntimeError):
+            pass
+
+        @contextmanager
+        def lease_shared_worker(*, deadline, requested_model=None, stream=None, cwd=None):
+            borrowed_calls.append({"deadline": deadline, "cwd": cwd})
+            if enter_exc is not None:
+                raise enter_exc
+            w = SharedWorker()
+            w.audio_ref = self.audio
+            yield w
+
+        profile = types.SimpleNamespace(
+            process_command=str(symlink_launcher),
+            lease_shared_worker=lease_shared_worker,
+        )
+        fake_providers = types.ModuleType("providers")
+        fake_providers.get_provider_profile = lambda name: profile if name == "mistral-acp" else None
+
+        with patch.dict(sys.modules, {"providers": fake_providers}), \
+                patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False), \
+                patch.object(self.audio, "pool_home", return_value=str(self.tmp)), \
+                patch.object(self.audio, "resolve_launcher", return_value=launcher):
+            self.assertEqual(self.audio.call_tts("hi"), b"shared-mp3")
+            self.assertEqual(len(borrowed_calls), 1)
+            self.assertEqual(borrowed_calls[0]["cwd"], str(self.tmp))
+
+            # Translate enter-time VibeNotStarted.
+            enter_exc = VibeNotStarted("secret raw path")
+            with self.assertRaises(self.audio.AudioNotStarted) as ctx:
+                self.audio.call_tts("hi")
+            self.assertNotIn("secret raw path", str(ctx.exception))
+            enter_exc = None
+
+            # Translate request-time VibeBackendError and VibeConnectionError.
+            req_exc = VibeBackendError("HTTP 429", 429, {"error": {"message": "slow down"}})
+            with self.assertRaises(self.audio.AudioBackendError) as ctx:
+                self.audio.call_stt(b"audio")
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertEqual(ctx.exception.body, {"error": {"message": "slow down"}})
+
+            req_exc = VibeConnectionError("conn lost")
+            with self.assertRaisesRegex(self.audio.AudioConnectionError, "conn lost"):
+                self.audio.call_stt(b"audio")
+            req_exc = None
+
+            # Falls back to local POOL when MISTRAL_ACP_LAUNCHER override is set.
+            local_pool = self.audio.AudioPool()
+            self.addCleanup(local_pool.close)
+            local_w = FakeWorker(session_id="local-s")
+            local_w.request = lambda method, params, *, deadline: (
+                {"audioBase64": base64.b64encode(b"local-mp3").decode("ascii")}
+                if method == self.audio.TTS_RPC else ({"protocolVersion": 1} if method == "initialize"
+                                                      else ({"sessionId": "local-s"} if method == "session/new" else {}))
+            )
+            calls_before = len(borrowed_calls)
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": launcher}, clear=False), \
+                    patch.object(self.audio, "AudioWorker", return_value=local_w), \
+                    patch.object(self.audio, "_DEFAULT_POOL", self.audio.POOL):
+                # Force override path on default pool via monkeypatched _lease_worker helper.
+                with self.audio._lease_worker(str(self.tmp), launcher, monotonic() + 5.0) as w:
+                    self.assertIs(w, local_w)
+            self.assertEqual(len(borrowed_calls), calls_before)
+            self.audio.POOL.close()
+
+            # Falls back when process_command differs or lease_shared_worker is absent.
+            for alt_profile in (
+                types.SimpleNamespace(process_command=other_launcher, lease_shared_worker=lease_shared_worker),
+                types.SimpleNamespace(process_command=launcher),
+            ):
+                with patch.dict(fake_providers.__dict__, {"get_provider_profile": lambda name, p=alt_profile: p}), \
+                        patch.object(self.audio, "AudioWorker", return_value=FakeWorker(session_id="fb")):
+                    with self.audio._lease_worker(str(self.tmp), launcher, monotonic() + 5.0) as w:
+                        self.assertEqual(w.session["sessionId"], "fb")
+                self.audio.POOL.close()
+            self.assertEqual(len(borrowed_calls), calls_before)
+
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1,10 +1,12 @@
 """A structured Hermes model provider over Mistral Vibe's local ACP process."""
+from contextlib import contextmanager
 from contextvars import ContextVar
 import importlib.util
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import threading
 import time
 
@@ -40,10 +42,19 @@ REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 DISCOVERY_TIMEOUT = 10.0
 DISCOVERY_TTL = 600.0
 DISCOVERY_RETRY = 60.0
+DEFAULT_MODEL_ALIASES = {
+    'mistral-5-flash': 'mistral-5-0-flash',
+    'mistral-5-nano': 'mistral-5-0-nano',
+    'mistral-large': 'mistral-large-4-0',
+}
+
 _DISCOVERY_LOCK = threading.Lock()
 _DISCOVERED = {}
 _DISCOVERED_CONTEXTS = {}
+_DISCOVERED_METADATA = {}
 _LAST_CONTEXTS = threading.local()
+_LAST_METADATA = threading.local()
+_LAST_ALIASES = threading.local()
 
 
 def _load_sibling(name):
@@ -164,8 +175,12 @@ def _discover():
     is logged: at most one DEBUG line names the exception's class.
     """
     _LAST_CONTEXTS.value = {}
+    _LAST_METADATA.value = {}
+    _LAST_ALIASES.value = {}
     token = _STREAM.set(None)
     contexts = {}
+    metadata = {}
+    aliases = {}
     try:
         transport = VibeTransport()
         with transport._session(DISCOVERY_TIMEOUT, allow_file_requests=False) as (session, request):
@@ -174,8 +189,11 @@ def _discover():
                 try:
                     raw_meta = request(_native.MODELS_METHOD, {'sessionId': session['sessionId']})
                     parsed_meta = _native.parse_model_metadata(raw_meta)
+                    metadata = parsed_meta
                     contexts = {mid: meta['contextLength'] for mid, meta in parsed_meta.items()
                                 if meta['contextLength'] is not None}
+                    offered_ids = {row['id'] for row in rows}
+                    aliases = _native.parse_model_aliases(raw_meta, offered_ids=offered_ids)
                 except Exception as exc:
                     _native.log.debug('Vibe model metadata failed (%s)', type(exc).__name__)
     except Exception as exc:
@@ -186,6 +204,8 @@ def _discover():
     if not rows or (len(rows) == 1 and rows[0]['id'] == VIBE_DEFAULT_MODEL):
         return None
     _LAST_CONTEXTS.value = contexts
+    _LAST_METADATA.value = metadata
+    _LAST_ALIASES.value = aliases
     return tuple(rows)
 
 
@@ -222,6 +242,26 @@ class MistralACPProfile(ProviderProfile):
         client._acp_args = list(args)
         return client
 
+    @contextmanager
+    def lease_shared_worker(self, *, deadline, requested_model=None, stream=None, cwd=None):
+        """Lease a warm native-mode worker from the shared pool (local launch profile only)."""
+        home = _native._pool_home()
+        if home is None:
+            raise RuntimeError('Mistral Vibe ACP is available only in the local launch profile')
+        cmd = VibeTransport.default_command
+        args = ('--hermes-native',)  # Always native mode for _hermes/v1/* RPCs, even if MISTRAL_ACP_MODE=stock.
+        raw_cwd = (cwd if isinstance(cwd, str) and os.path.isdir(cwd)
+                   else (home if os.path.isdir(home) else tempfile.gettempdir()))
+        resolved_cwd = str(Path(raw_cwd).resolve())
+        key = (home, _native.stable_command_key(cmd), args, resolved_cwd, requested_model)
+
+        def create():
+            owner = _client(acp_command=cmd, acp_args=args, acp_cwd=resolved_cwd)
+            return _warm.Worker(owner)
+
+        with _warm.POOL.lease(key, create, deadline, stream) as worker:
+            yield worker
+
     def build_api_kwargs_extras(self, *, reasoning_config=None, **context):
         """Hermes' reasoning setting as the client's `reasoning_effort` keyword (r13b B8), else nothing.
 
@@ -252,6 +292,29 @@ class MistralACPProfile(ProviderProfile):
             return CONTEXT_LENGTHS.get(model)
         return None
 
+    def resolve_aux_model(self, *, vision: bool = False) -> str:
+        """Pure cache lookup for a fast auxiliary model; never spawns, hits network, or raises."""
+        try:
+            home = _native._pool_home()
+        except Exception:
+            return ''
+        if home is None:
+            return ''
+        with _DISCOVERY_LOCK:
+            entry = _DISCOVERED.get(home)
+            meta = dict(_DISCOVERED_METADATA.get(home) or {})
+        if entry is None or not entry[1]:
+            return ''
+        offered = {row['id'] for row in entry[1]}
+        for candidate in ('mistral-5-0-nano', 'mistral-5-0-flash', 'zai-glm-5-3-flash',
+                          'deepseek-v4-1-flash-1017', 'mistral-medium-latest'):
+            if candidate not in offered:
+                continue
+            if vision and meta.get(candidate, {}).get('supportsImages') is not True:
+                continue
+            return candidate
+        return ''
+
     def discover_models(self, **kwargs):
         """The models a short Vibe session offers, as new {"id", "label", "note"} dicts, or None.
 
@@ -273,12 +336,22 @@ class MistralACPProfile(ProviderProfile):
             if entry is None or time.monotonic() - entry[0] >= (
                     DISCOVERY_RETRY if entry[1] is None else DISCOVERY_TTL):
                 _LAST_CONTEXTS.value = {}
+                _LAST_METADATA.value = {}
+                _LAST_ALIASES.value = {}
                 result = _discover()
                 _DISCOVERED[home] = (time.monotonic(), result)
                 if result is None:
                     _DISCOVERED_CONTEXTS.pop(home, None)
+                    _DISCOVERED_METADATA.pop(home, None)
                 else:
                     _DISCOVERED_CONTEXTS[home] = dict(getattr(_LAST_CONTEXTS, 'value', None) or {})
+                    _DISCOVERED_METADATA[home] = dict(getattr(_LAST_METADATA, 'value', None) or {})
+                    discovered_aliases = dict(getattr(_LAST_ALIASES, 'value', None) or {})
+                    if discovered_aliases:
+                        offered_ids = {row['id'] for row in result}
+                        merged = {k: v for k, v in DEFAULT_MODEL_ALIASES.items() if k not in offered_ids}
+                        merged.update(discovered_aliases)
+                        self.model_aliases = merged
             else:
                 result = entry[1]
         if result is None:
@@ -298,6 +371,7 @@ class MistralACPProfile(ProviderProfile):
         with _DISCOVERY_LOCK:
             _DISCOVERED.clear()
             _DISCOVERED_CONTEXTS.clear()
+            _DISCOVERED_METADATA.clear()
 
 
 register_provider(MistralACPProfile(
@@ -316,7 +390,8 @@ register_provider(MistralACPProfile(
     supports_health_check=False,
     supports_vision=True,
     supports_streaming=True,
+    forwards_max_tokens=True,
     fallback_models=('mistral-large-4-0',),
-    model_aliases={},
+    model_aliases=dict(DEFAULT_MODEL_ALIASES),
     classify_api_error=classify_vibe_error,
 ))

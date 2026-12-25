@@ -75,6 +75,50 @@ class WireWatchdogTest(unittest.TestCase):
         self.assertEqual(text, [])
         self.assertEqual(thoughts, ['real thought'])
 
+    def test_on_notification_fires_for_empty_meta_update_and_renews_only_when_true(self):
+        worker = self.worker()
+        meta_update = {'sessionUpdate': 'agent_message_chunk', 'content': {'text': ''},
+                       '_meta': {'hermes_tts_chunk': 'YWJj'}}
+        stt_update = {'sessionUpdate': 'agent_message_chunk', 'content': {'text': ''},
+                      '_meta': {'hermes_stt_delta': 'hi'}}
+        wrong_update = {'sessionUpdate': 'agent_message_chunk', 'content': {'text': ''},
+                        '_meta': {'hermes_tts_chunk': 'wrong'}}
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {
+            'sessionId': 'other', 'update': wrong_update}}))
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {
+            'sessionId': 'test', 'update': meta_update}}))
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {
+            'sessionId': 'test', 'update': stt_update}}))
+        worker.inbox.put(json.dumps({'id': 1, 'result': {'done': True}}))
+        seen = []
+
+        def callback(update):
+            seen.append(update)
+            return 'hermes_tts_chunk' in (update.get('_meta') or {})
+
+        # t=0 start -> progress_deadline=1.0; t=0.8 wrong session (ignored);
+        # t=0.9 meta_update returns True -> progress_deadline=1.9;
+        # t=1.5 stt_update returns False -> progress_deadline stays 1.9;
+        # t=1.7 result arrives before 1.9.
+        with patch('warm_session.monotonic', side_effect=[0, .8, .85, .9, 1.5, 1.7]):
+            result = worker.request('_hermes/v1/tts', {'sessionId': 'test'},
+                                    deadline=5, stall_seconds=1, on_notification=callback)
+        self.assertEqual(result, {'done': True})
+        self.assertEqual(seen, [meta_update, stt_update])
+
+    def test_on_notification_returning_false_does_not_renew_stall_deadline(self):
+        worker = self.worker()
+        worker.inbox.put(json.dumps({'method': 'session/update', 'params': {
+            'sessionId': 'test', 'update': {'sessionUpdate': 'agent_message_chunk',
+                                            'content': {'text': ''}, '_meta': {'noop': True}}}}))
+        seen = []
+        with self.assertRaisesRegex(TimeoutError, 'no completion progress'):
+            worker.request('_hermes/v1/tts', {'sessionId': 'test'},
+                           deadline=monotonic() + 2.0, stall_seconds=0.02,
+                           on_notification=lambda u: (seen.append(u), False)[1])
+        self.assertEqual(len(seen), 1)
+
+
 
 class PoolTest(unittest.TestCase):
     def setUp(self):

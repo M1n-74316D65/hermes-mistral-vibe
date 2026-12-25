@@ -1421,5 +1421,135 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
         self.assertEqual((len(rec_no_status["web"]), len(rec_no_status["tools"]), len(rec_no_status["commands"]), len(rec_no_status["cli"])), (1, 1, 0, 0))
 
 
+class ExtrasSharedWorkerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _make_exec(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return str(path)
+
+    def test_lease_worker_borrows_shared_profile_sanitizes_and_falls_back(self):
+        from contextlib import contextmanager
+
+        extras = _load_acp_extras()
+        launcher = self._make_exec(self.tmp / "vibe-acp-local")
+        symlink_launcher = self.tmp / "vibe-acp-link"
+        symlink_launcher.symlink_to(launcher)
+        other_launcher = self._make_exec(self.tmp / "other-vibe")
+
+        borrowed_calls = []
+        enter_exc = None
+        req_exc = None
+
+        class SharedWorker:
+            def __init__(self):
+                self.session = {"sessionId": "shared-extras"}
+
+            def request(self, method, params, *, deadline):
+                if req_exc is not None:
+                    raise req_exc
+                if method == extras.WEB_SEARCH_RPC:
+                    return {"query": params["query"], "answer": "ok", "sources": [], "model": "m"}
+                if method == extras.OCR_RPC:
+                    return {"model": "ocr", "pageCount": 0, "pages": [], "markdown": "", "pagesProcessed": 0}
+                if method == extras.STATUS_RPC:
+                    return {"signedIn": True}
+                if method == extras.MODELS_RPC:
+                    return {"models": [{"id": "m1", "contextLength": 4096, "supportsImages": True}]}
+                return {}
+
+        class VibeNotStarted(RuntimeError):
+            pass
+
+        class VibeBackendError(RuntimeError):
+            def __init__(self, msg, status_code, body):
+                super().__init__(msg)
+                self.status_code = status_code
+                self.body = body
+
+        class VibeConnectionError(RuntimeError):
+            pass
+
+        @contextmanager
+        def lease_shared_worker(*, deadline, requested_model=None, stream=None, cwd=None):
+            borrowed_calls.append({"deadline": deadline, "cwd": cwd})
+            if enter_exc is not None:
+                raise enter_exc
+            yield SharedWorker()
+
+        profile = types.SimpleNamespace(
+            process_command=str(symlink_launcher),
+            lease_shared_worker=lease_shared_worker,
+        )
+        fake_providers = types.ModuleType("providers")
+        fake_providers.get_provider_profile = lambda name: profile if name == "mistral-acp" else None
+
+        with patch.dict(sys.modules, {"providers": fake_providers}), \
+                patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False), \
+                patch.object(extras, "pool_home", return_value=str(self.tmp)), \
+                patch.object(extras, "resolve_launcher", return_value=launcher):
+            self.assertEqual(extras.call_web_search("q")["answer"], "ok")
+            self.assertEqual(extras.call_ocr(document_url="https://example.com/a.pdf")["model"], "ocr")
+            self.assertTrue(extras.call_status()["signedIn"])
+            self.assertEqual(extras.call_models()[0]["id"], "m1")
+            self.assertEqual(len(borrowed_calls), 4)
+
+            enter_exc = VibeNotStarted("secret raw path")
+            with self.assertRaises(extras.ExtrasNotStarted) as ctx:
+                extras.call_models()
+            self.assertNotIn("secret raw path", str(ctx.exception))
+            enter_exc = None
+
+            req_exc = VibeBackendError(
+                "HTTP 401: Bearer sk-secret-999\u200b\nbad",
+                401,
+                {"error": {
+                    "message": "Bearer sk-secret-999\x00oops",
+                    "type": "auth\u200berror",
+                    "code": "401",
+                    "extra_secret": "SHOULD_DROP",
+                }},
+            )
+            with self.assertRaises(extras.ExtrasBackendError) as ctx:
+                extras.call_status()
+            self.assertEqual(ctx.exception.status_code, 401)
+            self.assertNotIn("sk-secret-999", str(ctx.exception))
+            self.assertNotIn("sk-secret-999", str(ctx.exception.body))
+            self.assertNotIn("SHOULD_DROP", str(ctx.exception.body))
+            self.assertNotIn("\u200b", str(ctx.exception))
+            self.assertNotIn("\x00", str(ctx.exception.body))
+            self.assertIn("Bearer [redacted]", str(ctx.exception))
+
+            req_exc = VibeConnectionError("conn Bearer sk-conn-123\ndown")
+            with self.assertRaises(extras.ExtrasConnectionError) as ctx:
+                extras.call_web_search("q")
+            self.assertNotIn("sk-conn-123", str(ctx.exception))
+            self.assertIn("Bearer [redacted]", str(ctx.exception))
+            req_exc = None
+
+            calls_before = len(borrowed_calls)
+            with patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": launcher}, clear=False), \
+                    patch.object(extras, "ExtrasWorker", return_value=FakeWorker(session_id="override-fb")):
+                with extras._lease_worker(str(self.tmp), launcher, monotonic() + 5.0) as w:
+                    self.assertEqual(w.session["sessionId"], "override-fb")
+            extras.POOL.close()
+
+            for alt_profile in (
+                types.SimpleNamespace(process_command=other_launcher, lease_shared_worker=lease_shared_worker),
+                types.SimpleNamespace(process_command=launcher),
+            ):
+                with patch.dict(fake_providers.__dict__, {"get_provider_profile": lambda name, p=alt_profile: p}), \
+                        patch.object(extras, "ExtrasWorker", return_value=FakeWorker(session_id="alt-fb")):
+                    with extras._lease_worker(str(self.tmp), launcher, monotonic() + 5.0) as w:
+                        self.assertEqual(w.session["sessionId"], "alt-fb")
+                extras.POOL.close()
+            self.assertEqual(len(borrowed_calls), calls_before)
+
+
 if __name__ == "__main__":
     unittest.main()
+

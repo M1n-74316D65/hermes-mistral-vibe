@@ -393,9 +393,9 @@ class PluginFieldsTest(unittest.TestCase):
         self.assertEqual(profile.display_name, "Mistral Vibe (subscription)")
         self.assertEqual(profile.fallback_models, ("mistral-large-4-0",))
         self.assertIs(type(profile.fallback_models), tuple)
-        self.assertEqual(profile.model_aliases, {})
+        self.assertEqual(profile.model_aliases, self.plugin.DEFAULT_MODEL_ALIASES)
         for target in profile.model_aliases.values():
-            self.assertIn(target, profile.fallback_models)
+            self.assertIn(target, self.plugin.CONTEXT_LENGTHS)
         self.assertNotIn("local", profile.fallback_models)
         self.assertNotIn("local", profile.model_aliases)
         self.assertNotIn("local", profile.model_aliases.values())

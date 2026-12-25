@@ -54,11 +54,27 @@ def profile_keywords():
     Read with `ast` only: the plugin is never imported (no Hermes import, no `vibe` import).
     """
     tree = ast.parse((ROOT / "__init__.py").read_text(encoding="utf-8"))
+    constants = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == "DEFAULT_MODEL_ALIASES":
+                constants["DEFAULT_MODEL_ALIASES"] = ast.literal_eval(node.value)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Name) and node.func.id == "MistralACPProfile"]
     assert len(calls) == 1, f"expected exactly one MistralACPProfile call, found {len(calls)}"
-    return {keyword.arg: ast.literal_eval(keyword.value) for keyword in calls[0].keywords
-            if keyword.arg in ("fallback_models", "model_aliases")}
+    resolved = {}
+    for keyword in calls[0].keywords:
+        if keyword.arg == "fallback_models":
+            resolved[keyword.arg] = ast.literal_eval(keyword.value)
+        elif keyword.arg == "model_aliases":
+            node = keyword.value
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict"
+                    and len(node.args) == 1 and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in constants and not node.keywords):
+                resolved[keyword.arg] = dict(constants[node.args[0].id])
+            else:
+                resolved[keyword.arg] = ast.literal_eval(node)
+    return resolved
 
 
 class ModelsContractCase(VibeContractCase):
@@ -125,7 +141,11 @@ class ContractModelsTest(ModelsContractCase):
         self.assertEqual(keywords["fallback_models"], ("mistral-large-4-0",))
         for value in keywords["fallback_models"]:
             self.assertIn(value, OFFERED)
-        self.assertEqual(keywords["model_aliases"], {})
+        self.assertEqual(keywords["model_aliases"], {
+            "mistral-5-flash": "mistral-5-0-flash",
+            "mistral-5-nano": "mistral-5-0-nano",
+            "mistral-large": "mistral-large-4-0",
+        })
 
     def test_tool_dir_variable_on_the_real_wheel(self):
         self.fake = fake_mistral.FakeMistral("text")

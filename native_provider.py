@@ -97,6 +97,35 @@ def parse_model_metadata(payload):
     return result
 
 
+ALIASES_LIMIT = 64
+
+
+def parse_model_aliases(payload, offered_ids=None):
+    """Validate _hermes/v1/models aliases into {alias: target_id} (at most ALIASES_LIMIT entries).
+
+    Pure: never raises on JSON-shaped input. When offered_ids is given, keys must not be offered
+    ids and values must be offered ids.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    raw = payload.get("aliases")
+    if not isinstance(raw, dict):
+        return {}
+    offered = set(offered_ids) if offered_ids is not None else None
+    result = {}
+    for key, value in raw.items():
+        if len(result) >= ALIASES_LIMIT:
+            break
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        if key == value or not _MODEL_NAME.fullmatch(key) or not _MODEL_NAME.fullmatch(value):
+            continue
+        if offered is not None and (key in offered or value not in offered):
+            continue
+        result[key] = value
+    return result
+
+
 def repair_launcher(command, default):
     """Only replace a missing Hermes snapshot launcher, not a custom override."""
     if not command:

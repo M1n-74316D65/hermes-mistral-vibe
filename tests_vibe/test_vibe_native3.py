@@ -1205,8 +1205,54 @@ class VibeNative3Test(unittest.TestCase):
                 {"id": "m-capped", "contextLength": 400_000, "supportsImages": True},
                 {"id": "m-raw", "contextLength": 262_144, "supportsImages": False},
                 {"id": "m-none", "contextLength": None, "supportsImages": False},
-            ]
+            ],
+            "aliases": {},
         })
+
+    def test_models_extension_aliases_dedup_collision_and_cap(self):
+        alias_mod = importlib.import_module("vibe.core.config._model_aliases")
+        many_aliases = [f"m-many-{i:03d}" for i in range(70)]
+        models = [
+            SimpleNamespace(alias="m-alpha", max_context_length=128_000, auto_compact_threshold=None,
+                            supports_images=True, requires=None,
+                            aliases=["alpha-short", "m-beta", "shared", "bad alias!", "x" * 81, 42, "m-alpha",
+                                     "alpha-short"]),
+            SimpleNamespace(alias="m-beta", max_context_length=128_000, auto_compact_threshold=None,
+                            supports_images=False, requires=None,
+                            aliases=("beta-short", "shared", *many_aliases)),
+            SimpleNamespace(alias="m-locked", max_context_length=128_000, auto_compact_threshold=None,
+                            supports_images=True, requires="pro", aliases=["locked-alias"]),
+        ]
+        self.agent.sessions["s1"] = SimpleNamespace(
+            id="s1",
+            app_server=SimpleNamespace(
+                resources=SimpleNamespace(
+                    config=SimpleNamespace(current=SimpleNamespace(models=models)))),
+        )
+        result = asyncio.run(self.agent.ext_method(VNC.MODELS_METHOD, {"sessionId": "s1"}))
+        self.assertEqual([row["id"] for row in result["models"]], ["m-alpha", "m-beta"])
+        aliases = result["aliases"]
+        self.assertEqual(aliases["alpha-short"], "m-alpha")
+        self.assertEqual(aliases["beta-short"], "m-beta")
+        self.assertNotIn("m-beta", aliases)
+        self.assertNotIn("shared", aliases)
+        self.assertNotIn("locked-alias", aliases)
+        self.assertNotIn("bad alias!", aliases)
+        self.assertEqual(len(aliases), 64)
+
+        # Fallback path when build_alias_index raises or returns unexpected shape.
+        for side_effect in (RuntimeError("boom"), object()):
+            with self.subTest(side_effect=type(side_effect).__name__):
+                with patch.object(alias_mod, "build_alias_index",
+                                  side_effect=side_effect if isinstance(side_effect, Exception) else None,
+                                  return_value=None if isinstance(side_effect, Exception) else side_effect):
+                    fb = asyncio.run(self.agent.ext_method(VNC.MODELS_METHOD, {"sessionId": "s1"}))
+                self.assertEqual(fb["aliases"]["alpha-short"], "m-alpha")
+                self.assertEqual(fb["aliases"]["beta-short"], "m-beta")
+                self.assertNotIn("m-beta", fb["aliases"])
+                self.assertNotIn("shared", fb["aliases"])
+                self.assertEqual(len(fb["aliases"]), 64)
+
 
     def test_parse_image_url_checks_raw_b64_length_before_stripping_whitespace(self):
         padded = (" " * (VNC.MAX_IMAGE_B64_BYTES + 1)) + "iVBORw0KGgo="

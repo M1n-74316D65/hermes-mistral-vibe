@@ -546,7 +546,70 @@ class ExtrasPool:
 
 
 POOL = ExtrasPool()
+_DEFAULT_POOL = POOL
 atexit.register(POOL.close)
+
+
+def _find_shared_worker_lease(launcher):
+    if POOL is not _DEFAULT_POOL:
+        return None
+    if os.environ.get("MISTRAL_ACP_LAUNCHER"):
+        return None
+    try:
+        import providers
+
+        profile = providers.get_provider_profile(PROVIDER_NAME)
+    except Exception:
+        return None
+    lease_fn = getattr(profile, "lease_shared_worker", None)
+    if not callable(lease_fn):
+        return None
+    prof_cmd = _valid_launcher(getattr(profile, "process_command", None))
+    if prof_cmd is None or os.path.realpath(prof_cmd) != os.path.realpath(launcher):
+        return None
+    return lease_fn
+
+
+def _translate_shared_error(exc):
+    name = type(exc).__name__
+    if name == "VibeNotStarted":
+        return ExtrasNotStarted(_NOT_STARTED_MESSAGE)
+    if name == "VibeBackendError":
+        status = getattr(exc, "status_code", 500)
+        if not (isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599):
+            status = 500
+        raw_body = getattr(exc, "body", None)
+        raw_err = raw_body.get("error") if isinstance(raw_body, dict) else None
+        body = {}
+        if isinstance(raw_err, dict):
+            for key in ("message", "type", "code"):
+                cleaned = _sanitize_error_text(raw_err.get(key))
+                if cleaned is not None:
+                    body[key] = cleaned
+        message = _sanitize_error_text(str(exc)) or f"Mistral Vibe backend failed: HTTP {status}"
+        return ExtrasBackendError(message, status, {"error": body})
+    if name == "VibeConnectionError":
+        message = _sanitize_error_text(str(exc)) or "Mistral Vibe connection failed"
+        return ExtrasConnectionError(message)
+    return None
+
+
+@contextmanager
+def _lease_worker(home, launcher, deadline):
+    cwd = home if os.path.isdir(home) else None
+    lease_fn = _find_shared_worker_lease(launcher)
+    if lease_fn is not None:
+        try:
+            with lease_fn(deadline=deadline, cwd=cwd) as worker:
+                yield worker
+        except Exception as exc:
+            translated = _translate_shared_error(exc)
+            if translated is not None:
+                raise translated from None
+            raise
+        return
+    with POOL.lease((home, launcher), lambda: ExtrasWorker(launcher, cwd=cwd), deadline) as worker:
+        yield worker
 
 
 def _is_valid_source_url(url):
@@ -579,8 +642,7 @@ def call_web_search(query, *, limit=5, model=None, timeout=DEFAULT_TIMEOUT):
     validated_model = _validate_optional_id(model, "web search model")
     bounded_timeout = _validate_timeout(timeout, label="web search")
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: ExtrasWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         params = {
             "sessionId": worker.session["sessionId"],
             "query": stripped,
@@ -685,8 +747,7 @@ def call_ocr(
     bounded_timeout = _validate_timeout(timeout, label="OCR")
 
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: ExtrasWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         params = {
             "sessionId": worker.session["sessionId"],
             **doc_params,
@@ -777,8 +838,7 @@ def call_status(*, include_billing=True, timeout=DEFAULT_STATUS_TIMEOUT):
         raise ValueError("Invalid include_billing flag")
     bounded_timeout = _validate_timeout(timeout, minimum=1, maximum=120, label="status")
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: ExtrasWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         result = worker.request(
             STATUS_RPC,
             {
@@ -824,8 +884,7 @@ def call_models(*, timeout=DEFAULT_MODELS_TIMEOUT):
     home, launcher = _require_local_launcher()
     bounded_timeout = _validate_timeout(timeout, label="models")
     deadline = monotonic() + bounded_timeout
-    cwd = home if os.path.isdir(home) else None
-    with POOL.lease((home, launcher), lambda: ExtrasWorker(launcher, cwd=cwd), deadline) as worker:
+    with _lease_worker(home, launcher, deadline) as worker:
         result = worker.request(
             MODELS_RPC,
             {"sessionId": worker.session["sessionId"]},

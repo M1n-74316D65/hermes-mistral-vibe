@@ -161,7 +161,7 @@ class Worker:
         return RuntimeError(self.owner._request_error(method, err))
 
     def request(self, method, params, *, deadline, text_parts=None, thought_parts=None,
-                stall_seconds=None, first_stall_seconds=None):
+                stall_seconds=None, first_stall_seconds=None, on_notification=None):
         request_id = next(self.ids)
         window = stall_seconds if first_stall_seconds is None else first_stall_seconds
         progress_deadline = monotonic() + window if window else deadline
@@ -196,17 +196,25 @@ class Worker:
                     update = envelope.get('update') or {}
                     kind = update.get('sessionUpdate')
                     text = (update.get('content') or {}).get('text')
-                    if (envelope.get('sessionId') == params.get('sessionId') and isinstance(text, str)
-                            and text and kind in ('agent_message_chunk', 'agent_thought_chunk')):
-                        if stall_seconds:
-                            progress_deadline = monotonic() + stall_seconds
-                            window = stall_seconds
-                        if kind == 'agent_message_chunk' and text_parts is not None:
-                            text_parts.append(text)
-                        elif kind == 'agent_thought_chunk' and thought_parts is not None:
-                            meta = update.get('_meta')
-                            if not (isinstance(meta, dict) and meta.get('hermes_keepalive') is True):
-                                thought_parts.append(text)
+                    if envelope.get('sessionId') == params.get('sessionId'):
+                        bumped = False
+                        if (isinstance(text, str) and text
+                                and kind in ('agent_message_chunk', 'agent_thought_chunk')):
+                            if stall_seconds:
+                                progress_deadline = monotonic() + stall_seconds
+                                window = stall_seconds
+                                bumped = True
+                            if kind == 'agent_message_chunk' and text_parts is not None:
+                                text_parts.append(text)
+                            elif kind == 'agent_thought_chunk' and thought_parts is not None:
+                                meta = update.get('_meta')
+                                if not (isinstance(meta, dict) and meta.get('hermes_keepalive') is True):
+                                    thought_parts.append(text)
+                        if on_notification is not None:
+                            did_progress = bool(on_notification(update))
+                            if did_progress and stall_seconds and not bumped:
+                                progress_deadline = monotonic() + stall_seconds
+                                window = stall_seconds
                 continue
             if type(msg.get('id')) is int and msg.get('id') == request_id:
                 if 'error' in msg:

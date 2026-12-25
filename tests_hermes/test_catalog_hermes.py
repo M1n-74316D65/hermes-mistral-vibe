@@ -18,7 +18,9 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -361,7 +363,10 @@ class ValidationContextTest(CatalogCase):
         self.assertIs(verdict["accepted"], True)
         self.assertIs(verdict["recognized"], True)
         self.assertIs(verdict["message"], None)
-        unrecognized = ["mistral-5-flash", "mistral-medium-3.5"]
+        alias_verdict = models_validate.validate_requested_model("mistral-5-flash", PROFILE_NAME)
+        self.assertIs(alias_verdict["accepted"], True)
+        self.assertIs(alias_verdict["recognized"], True)
+        unrecognized = ["mistral-medium-3.5", "mistral-unknown-99"]
         self.assertEqual(len(unrecognized), 2)
         for model in unrecognized:
             with self.subTest(model=model):
@@ -423,7 +428,7 @@ class FallbackTest(CatalogCase):
             self.assertIsNone(profile.fetch_models())
         self.assertEqual(len(self.calls), 3)
         self.assertEqual(profile.fallback_models, ("mistral-large-4-0",))
-        self.assertEqual(profile.model_aliases, {})
+        self.assertEqual(profile.model_aliases, plugin.DEFAULT_MODEL_ALIASES)
 
     def test_durations(self):
         self.assertEqual(plugin.DISCOVERY_TTL, 600.0)
@@ -454,8 +459,9 @@ class ProfileShapeTest(CatalogCase):
     def test_profile_hooks_only(self):
         overridden = {name for name, value in vars(plugin.MistralACPProfile).items()
                       if callable(value) and not name.startswith("__") and hasattr(ProviderProfile, name)}
-        self.assertEqual(overridden, {"create_client", "get_model_context_length", "discover_models",
-                                      "fetch_models", "invalidate_catalog_cache", "build_api_kwargs_extras"})
+        self.assertEqual(overridden, {"create_client", "get_model_context_length", "resolve_aux_model",
+                                      "discover_models", "fetch_models", "invalidate_catalog_cache",
+                                      "build_api_kwargs_extras"})
         kept = ("picker_catalog", "static_models", "catalog_credential_files", "model_capabilities",
                 "live_context_length")
         self.assertEqual(len(kept), 5)
@@ -497,11 +503,12 @@ class ProfileShapeTest(CatalogCase):
         self.assertEqual(keywords, {"name", "aliases", "api_mode", "display_name", "description",
                                     "signup_url", "env_vars", "base_url", "auth_type", "process_command",
                                     "process_args", "login_args", "supports_health_check", "supports_vision",
-                                    "supports_streaming", "fallback_models", "model_aliases",
-                                    "classify_api_error"})
+                                    "supports_streaming", "forwards_max_tokens", "fallback_models",
+                                    "model_aliases", "classify_api_error"})
         values = {keyword.arg: keyword.value for keyword in calls[0].keywords}
         self.assertEqual(ast.literal_eval(values["fallback_models"]), ("mistral-large-4-0",))
-        self.assertEqual(ast.literal_eval(values["model_aliases"]), {})
+        self.assertIs(ast.literal_eval(values["forwards_max_tokens"]), True)
+        self.assertEqual(ast.unparse(values["model_aliases"]), "dict(DEFAULT_MODEL_ALIASES)")
         self.assertEqual(REGISTERED.name, "mistral-acp")
         self.assertEqual(REGISTERED.aliases, ("vibe-acp", "mistral-vibe-acp", "mistral-acp-native"))
         self.assertEqual(REGISTERED.api_mode, "chat_completions")
@@ -519,8 +526,9 @@ class ProfileShapeTest(CatalogCase):
         self.assertIs(REGISTERED.supports_health_check, False)
         self.assertIs(REGISTERED.supports_vision, True)
         self.assertIs(REGISTERED.supports_streaming, True)
+        self.assertIs(REGISTERED.forwards_max_tokens, True)
         self.assertEqual(REGISTERED.fallback_models, ("mistral-large-4-0",))
-        self.assertEqual(REGISTERED.model_aliases, {})
+        self.assertEqual(REGISTERED.model_aliases, plugin.DEFAULT_MODEL_ALIASES)
         lines = source.splitlines()
         starts = [position for position, line in enumerate(lines)
                   if line.startswith("VIBE_DEFAULT_MODEL = ")]
@@ -877,8 +885,10 @@ class DiscoverTest(FakeAgentCase):
                     err = io.StringIO()
                     try:
                         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                            with patch.object(plugin, "DISCOVERY_TIMEOUT", 1.0):
-                                result = profile.discover_models()
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", ResourceWarning)
+                                with patch.object(plugin, "DISCOVERY_TIMEOUT", 1.0):
+                                    result = profile.discover_models()
                     finally:
                         AUDIT["on"] = False
                 finally:
@@ -994,5 +1004,138 @@ class DynamicContextTest(CatalogCase):
             self.assertEqual(profile.get_model_context_length("mistral-large-4-0"), 400_000)
 
 
+class SharedWorkerAndAuxModelTest(CatalogCase):
+    def setUp(self):
+        super().setUp()
+        if hasattr(plugin, "_DISCOVERED_METADATA"):
+            plugin._DISCOVERED_METADATA.clear()
+            self.addCleanup(plugin._DISCOVERED_METADATA.clear)
+        if hasattr(plugin, "_DISCOVERED_CONTEXTS"):
+            plugin._DISCOVERED_CONTEXTS.clear()
+            self.addCleanup(plugin._DISCOVERED_CONTEXTS.clear)
+
+    def test_forwards_max_tokens_and_default_model_aliases(self):
+        self.assertIs(REGISTERED.forwards_max_tokens, True)
+        expected = {
+            "mistral-5-flash": "mistral-5-0-flash",
+            "mistral-5-nano": "mistral-5-0-nano",
+            "mistral-large": "mistral-large-4-0",
+        }
+        self.assertEqual(plugin.DEFAULT_MODEL_ALIASES, expected)
+        self.assertEqual(REGISTERED.model_aliases, expected)
+
+    def test_discover_merges_aliases_and_drops_colliding_baseline_key(self):
+        prof = dataclasses.replace(REGISTERED, name=PROFILE_NAME, aliases=(),
+                                   model_aliases=dict(plugin.DEFAULT_MODEL_ALIASES))
+        session_answer = {
+            "sessionId": "s-alias",
+            "configOptions": [{"id": "model", "currentValue": "mistral-5-0-flash", "options": [
+                {"value": "mistral-5-0-flash", "name": "Mistral 5 Flash"},
+                {"value": "mistral-large", "name": "Offered Named Large"},
+            ]}],
+        }
+        meta_response = {
+            "models": [
+                {"id": "mistral-5-0-flash", "contextLength": 400_000, "supportsImages": True},
+                {"id": "mistral-large", "contextLength": 200_000, "supportsImages": False},
+            ],
+            "aliases": {
+                "flash-fast": "mistral-5-0-flash",
+                "mistral-large": "mistral-5-0-flash",  # collides with offered id -> dropped
+                "ghost": "not-offered",  # target not offered -> dropped
+            },
+        }
+
+        @contextlib.contextmanager
+        def fake_session(transport, timeout_seconds, *, allow_file_requests=True):
+            yield session_answer, lambda method, params: meta_response
+
+        with patch.object(plugin, "_discover", REAL_DISCOVER), \
+                patch.object(plugin.VibeTransport, "_session", fake_session):
+            prof.discover_models()
+        self.assertEqual(prof.model_aliases.get("flash-fast"), "mistral-5-0-flash")
+        self.assertEqual(prof.model_aliases.get("mistral-5-flash"), "mistral-5-0-flash")
+        self.assertNotIn("mistral-large", prof.model_aliases)
+        self.assertNotIn("ghost", prof.model_aliases)
+
+    def test_resolve_aux_model_cache_only_vision_and_fail_closed(self):
+        prof = dataclasses.replace(REGISTERED, name=PROFILE_NAME, aliases=())
+        # Empty cache -> '' without calling _discover.
+        self.assertEqual(prof.resolve_aux_model(vision=False), "")
+        self.assertEqual(prof.resolve_aux_model(vision=True), "")
+        self.assertEqual(self.calls, [])
+
+        # Populate cache directly: nano text-only, flash supportsImages=True.
+        plugin._DISCOVERED[HOME_A] = (time.monotonic(), (
+            {"id": "mistral-5-0-nano", "label": "Nano"},
+            {"id": "mistral-5-0-flash", "label": "Flash"},
+        ))
+        plugin._DISCOVERED_METADATA[HOME_A] = {
+            "mistral-5-0-nano": {"contextLength": 400_000, "supportsImages": False},
+            "mistral-5-0-flash": {"contextLength": 400_000, "supportsImages": True},
+        }
+        self.assertEqual(prof.resolve_aux_model(vision=False), "mistral-5-0-nano")
+        self.assertEqual(prof.resolve_aux_model(vision=True), "mistral-5-0-flash")
+        self.assertEqual(self.calls, [])
+
+        # Fail closed when _pool_home() is None or raises.
+        self.home = None
+        self.assertEqual(prof.resolve_aux_model(vision=False), "")
+        with patch.object(plugin._native, "_pool_home", side_effect=RuntimeError("boom")):
+            self.assertEqual(prof.resolve_aux_model(vision=True), "")
+        self.home = HOME_A
+
+        # invalidate_catalog_cache clears metadata too.
+        prof.invalidate_catalog_cache()
+        self.assertEqual(plugin._DISCOVERED_METADATA, {})
+        self.assertEqual(prof.resolve_aux_model(vision=False), "")
+
+    def test_lease_shared_worker_fails_closed_and_forces_native_mode(self):
+        prof = dataclasses.replace(REGISTERED, name=PROFILE_NAME, aliases=())
+        self.home = None
+        with self.assertRaisesRegex(RuntimeError, "local launch profile"):
+            with prof.lease_shared_worker(deadline=time.monotonic() + 5.0):
+                pass
+        self.home = HOME_A
+
+        seen = {}
+
+        @contextlib.contextmanager
+        def fake_lease(key, create, deadline, stream):
+            seen["key"] = key
+            seen["deadline"] = deadline
+            seen["stream"] = stream
+            owner_holder = {}
+
+            def wrapped_create():
+                w = create()
+                owner_holder["worker"] = w
+                return w
+
+            seen["create"] = wrapped_create
+            yield types.SimpleNamespace(session={"sessionId": "shared-1"})
+
+        fake_owner = types.SimpleNamespace(_acp_command="cmd", _acp_args=["--hermes-native"], _acp_cwd=str(self.tmp))
+        with patch.dict(os.environ, {"MISTRAL_ACP_MODE": "stock"}, clear=False), \
+                patch.object(plugin._warm.POOL, "lease", fake_lease), \
+                patch.object(plugin, "_client", return_value=fake_owner) as mock_client, \
+                patch.object(plugin._warm, "Worker", return_value="W") as mock_worker:
+            with prof.lease_shared_worker(deadline=123.0, cwd=str(self.tmp)) as worker:
+                self.assertEqual(worker.session["sessionId"], "shared-1")
+                self.assertEqual(seen["create"](), "W")
+        self.assertEqual(seen["key"][0], HOME_A)
+        self.assertEqual(seen["key"][2], ("--hermes-native",))
+        self.assertEqual(seen["key"][3], str(self.tmp.resolve()))
+        self.assertIsNone(seen["key"][4])
+        self.assertEqual(seen["deadline"], 123.0)
+        mock_client.assert_called_once_with(
+            acp_command=plugin.VibeTransport.default_command,
+            acp_args=("--hermes-native",),
+            acp_cwd=str(self.tmp.resolve()),
+        )
+        mock_worker.assert_called_once_with(fake_owner)
+
+
 if __name__ == "__main__":
     unittest.main()
+
