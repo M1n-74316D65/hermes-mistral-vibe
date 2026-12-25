@@ -951,6 +951,55 @@ class VoicePluginTest(unittest.TestCase):
         self.assertEqual(err["provider"], "mistral-acp")
         self.assertNotIn("KEYMARK", str(err))
 
+    def test_audio_worker_notification_listener_edge_cases_and_pool_clear(self):
+        from threading import Lock
+
+        worker = self.audio.AudioWorker.__new__(self.audio.AudioWorker)
+        worker.inbox = Queue()
+        worker.answered = False
+        worker._note_lock = Lock()
+        worker._note_listener = None
+        seen = []
+
+        def callback(update):
+            seen.append(update)
+            if update.get("boom"):
+                raise RuntimeError("ignored")
+
+        worker.set_notification_listener("sess-a", callback)
+        non_json = "audio banner"
+        wrong_sid = json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                "params": {"sessionId": "sess-b", "update": {"k": 1}}})
+        with_id = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "session/update",
+                              "params": {"sessionId": "sess-a", "update": {"k": 2}}})
+        matching = json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                               "params": {"sessionId": "sess-a", "update": {"boom": True}}})
+        response = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+        for line in (non_json, wrong_sid, with_id, matching, response):
+            worker._on_stdout_line(line)
+
+        self.assertEqual(seen, [{"boom": True}])
+        self.assertTrue(worker.answered)
+        queued = []
+        while not worker.inbox.empty():
+            queued.append(worker.inbox.get_nowait())
+        self.assertEqual(queued, [non_json, wrong_sid, with_id, response])
+
+        worker.set_notification_listener(None, None)
+        worker._on_stdout_line(matching)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(worker.inbox.get_nowait(), matching)
+
+        pool = self.audio.AudioPool()
+        self.addCleanup(pool.close)
+        fake_w = FakeWorker(session_id="s-clear")
+        cleared = []
+        fake_w.set_notification_listener = lambda sid, cb: cleared.append((sid, cb))
+        with pool.lease(("k",), lambda: fake_w, monotonic() + 5):
+            fake_w.set_notification_listener("s-clear", lambda u: None)
+        self.assertEqual(cleared[-1], (None, None))
+        self.assertEqual(len(pool.idle), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

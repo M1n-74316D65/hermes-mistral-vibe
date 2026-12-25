@@ -750,6 +750,64 @@ class VibeAudioTest(unittest.TestCase):
                 if mode == "cm":
                     self.assertTrue(cm_obj.entered and cm_obj.exited)
 
+    def test_tts_stream_unwraps_speech_stream_events_wrapper(self):
+        from mistralai.client.models import (
+            SpeechStreamAudioDelta,
+            SpeechStreamDone,
+            SpeechStreamEvents,
+        )
+        from mistralai.client.models.speech_v1_audio_speech_postop import (
+            UnknownSpeechV1AudioSpeechPostData,
+        )
+
+        c1 = base64.b64encode(b"wrapped-1").decode("ascii")
+        c2 = base64.b64encode(b"wrapped-2").decode("ascii")
+        wrapped = [
+            SpeechStreamEvents(
+                event="speech.audio.delta",
+                data=SpeechStreamAudioDelta(type="speech.audio.delta", audio_data=c1),
+            ),
+            SpeechStreamEvents(
+                event="speech.audio.delta",
+                data=UnknownSpeechV1AudioSpeechPostData(raw={"x": 1}),
+            ),
+            SpeechStreamEvents(
+                event="speech.audio.done",
+                data=SpeechStreamDone(
+                    type="speech.audio.done",
+                    usage={"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+                ),
+            ),
+            SpeechStreamEvents(
+                event="speech.audio.delta",
+                data=SpeechStreamAudioDelta(type="speech.audio.delta", audio_data=c2),
+            ),
+        ]
+
+        async def gen():
+            for ev in wrapped:
+                yield ev
+
+        async def speech_fn(**kwargs):
+            return gen()
+
+        updates = []
+        session = make_session()
+        agent = self._make_patched_agent(
+            session, make_config(FakeCredentials([make_snapshot()])),
+            FakeAudioMistral(speech_fn=speech_fn), FakeHttpClient([]))
+
+        class FakeClient:
+            async def session_update(self, *, session_id, update):
+                updates.append(update)
+
+        agent.client = FakeClient()
+        res = asyncio.run(agent.ext_method(VNC.TTS_METHOD, {
+            "sessionId": session.id, "text": "Wrap me", "format": "pcm", "stream": True, "timeout": 20,
+        }))
+        self.assertEqual(res["chunks"], 2)
+        self.assertEqual([u.field_meta["hermes_tts_chunk"] for u in updates], [c1, c2])
+
     def test_tts_stream_rejects_invalid_base64_and_zero_chunks_without_echo(self):
         async def bad_b64_fn(**kwargs):
             async def gen():

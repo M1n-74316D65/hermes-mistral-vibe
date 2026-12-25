@@ -314,6 +314,10 @@ class AudioWorker:
             raise
 
     def set_notification_listener(self, session_id, callback):
+        """Dispatch matching session/update notifications live on the reader thread.
+
+        Consumed notifications skip ``inbox`` so ``request()`` does not see them twice.
+        """
         with self._note_lock:
             self._note_listener = (session_id, callback) if (session_id and callback is not None) else None
 
@@ -582,6 +586,10 @@ class AudioPool:
                                 worker.session = None
                                 reusable = worker.proc.poll() is None and worker.leases < self.max_leases
                     finally:
+                        clear_listener = getattr(worker, "set_notification_listener", None)
+                        if callable(clear_listener):
+                            with suppress(Exception):
+                                clear_listener(None, None)
                         if reusable:
                             self._stash(key, worker)
                         else:

@@ -400,3 +400,53 @@ class WorkerHardeningTest(unittest.TestCase):
         worker.inbox.put(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {'right': True}}))
         result = worker.request('initialize', {}, deadline=monotonic() + 5)
         self.assertEqual(result, {'right': True})
+
+    def test_notification_listener_edge_cases(self):
+        from threading import Lock
+
+        worker = WireWorker.__new__(WireWorker)
+        worker.inbox = Queue()
+        worker.answered = False
+        worker._note_lock = Lock()
+        worker._note_listener = None
+        seen = []
+
+        def callback(update):
+            seen.append(update)
+            if update.get('boom'):
+                raise RuntimeError('ignored')
+
+        worker.set_notification_listener('sess-1', callback)
+        non_json = 'not json banner'
+        wrong_sid = json.dumps({'jsonrpc': '2.0', 'method': 'session/update',
+                                'params': {'sessionId': 'sess-2', 'update': {'k': 1}}})
+        with_id = json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': 'session/update',
+                              'params': {'sessionId': 'sess-1', 'update': {'k': 2}}})
+        matching = json.dumps({'jsonrpc': '2.0', 'method': 'session/update',
+                               'params': {'sessionId': 'sess-1', 'update': {'boom': True}}})
+        response = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {'ok': True}})
+        for line in (non_json, wrong_sid, with_id, matching, response):
+            worker._on_stdout_line(line)
+
+        self.assertEqual(seen, [{'boom': True}])
+        self.assertTrue(worker.answered)
+        queued = []
+        while not worker.inbox.empty():
+            queued.append(worker.inbox.get_nowait())
+        self.assertEqual(queued, [non_json, wrong_sid, with_id, response])
+
+        worker.set_notification_listener(None, None)
+        worker._on_stdout_line(matching)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(worker.inbox.get_nowait(), matching)
+
+    def test_pool_lease_clears_notification_listener_on_exit(self):
+        pool = Pool()
+        self.addCleanup(pool.close)
+        worker = Worker()
+        cleared = []
+        worker.set_notification_listener = lambda sid, cb: cleared.append((sid, cb))
+        with pool.lease(('k',), lambda: worker, monotonic() + 5, None):
+            worker.set_notification_listener('s1', lambda u: None)
+        self.assertEqual(cleared[-1], (None, None))
+        self.assertEqual(len(pool.idle), 1)

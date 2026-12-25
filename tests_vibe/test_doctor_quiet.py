@@ -1,9 +1,11 @@
+from importlib.metadata import version
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+import vibe_session_model
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "KEYMARK-not-a-real-provider-key"
@@ -15,7 +17,7 @@ import warnings
 
 MARK = "KEYMARK-not-a-real-provider-key"
 SUPPORTED_VERSION = "3.2.8"
-VALIDATED_VERSIONS = (SUPPORTED_VERSION,)
+VALIDATED_VERSIONS = ("3.2.8", "3.2.9")
 REQUIRED_SYMBOLS = ("fake.one:A", "fake.two:B.c", "fake.three:D")
 
 
@@ -78,11 +80,13 @@ class DoctorQuietTest(unittest.TestCase):
         )
 
     def test_probe_output_is_discarded(self):
+        vibe_ver = version("mistral-vibe")
+        self.assertIn(vibe_ver, vibe_session_model.VALIDATED_VERSIONS)
         result = self.run_doctor("plain")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 3.2.8 (validated)",
+            f"OK   vibe-version: {vibe_ver} (validated)",
             "OK   internals: 3 of 3 present",
             "FAIL sign-in: no answer",
         ])
@@ -90,11 +94,13 @@ class DoctorQuietTest(unittest.TestCase):
         self.assertNotIn(KEY, result.stdout + result.stderr)
 
     def test_probe_raising_after_output_is_discarded(self):
+        vibe_ver = version("mistral-vibe")
+        self.assertIn(vibe_ver, vibe_session_model.VALIDATED_VERSIONS)
         result = self.run_doctor("raise")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines(), [
             f"OK   vibe-python: {sys.executable}",
-            "OK   vibe-version: 3.2.8 (validated)",
+            f"OK   vibe-version: {vibe_ver} (validated)",
             "FAIL internals: internal error (RuntimeError)",
             "SKIP sign-in: Vibe is not usable",
         ])

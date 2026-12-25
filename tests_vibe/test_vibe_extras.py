@@ -1069,7 +1069,12 @@ class VibeExtrasTest(unittest.TestCase):
         self.assertEqual(res["activeModel"], "mistral-small-latest")
         self.assertEqual(res["modelsCount"], 2)
         self.assertEqual(res["endpointHost"], "https://proxy.example.test:8443")
-        self.assertEqual(res["vibeVersion"], "3.2.8")
+        from importlib.metadata import version as pkg_version
+        import vibe_session_model
+
+        vibe_ver = pkg_version("mistral-vibe")
+        self.assertIn(vibe_ver, vibe_session_model.VALIDATED_VERSIONS)
+        self.assertEqual(res["vibeVersion"], vibe_ver)
         self.assertTrue(res["signedIn"])
         self.assertIsNone(res["authReason"])
         self.assertTrue(res["billingAvailable"])
