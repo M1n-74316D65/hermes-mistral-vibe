@@ -495,7 +495,15 @@ def make_audio_handlers(deps):
         server_url = audio_server_url(config, session)
         headers = {"user-agent": get_user_agent_fn("mistral"), **dict(attr_fn(credential, "headers"))}
         follow_redirects = attr_fn(credential, "follow_redirects")
-        cred_token = getattr(credential, "token", None)
+        redact_secrets = []
+        for hkey, hval in headers.items():
+            if not isinstance(hval, str) or hkey.lower() == "user-agent":
+                continue
+            redact_secrets.append(hval)
+            if hkey.lower() == "authorization" and hval.lower().startswith("bearer "):
+                bearer_tok = hval[7:].strip()
+                if bearer_tok:
+                    redact_secrets.append(bearer_tok)
         no_retry = retry_config(
             strategy="none",
             backoff=backoff_strategy(0, 0, 0, 0),
@@ -521,62 +529,65 @@ def make_audio_handlers(deps):
                     yield item
 
             try:
-                async with borrow_http_client(
-                    config,
-                    timeout_s=req["timeout"],
-                    follow_redirects=follow_redirects,
-                    headers=headers,
-                    httpx2_mod=httpx2_mod,
-                    vibe_client_cls=vibe_client_cls,
-                    build_ssl_context_fn=build_ssl_context_fn,
-                    unused_sync_client=unused_sync_client,
-                ) as (http_client, sync_client):
-                    client_kwargs = {
-                        "api_key": "",
-                        "server_url": server_url,
-                        "async_client": http_client,
-                        "retry_config": no_retry,
-                        "timeout_ms": int(req["timeout"] * 1000),
-                    }
-                    if sync_client is not None:
-                        client_kwargs["client"] = sync_client
-                    client = mistral_cls(**client_kwargs)
-                    async for event in client.audio.realtime.transcribe_stream(
-                        audio_stream=_iter_queue(),
-                        model=model,
-                        audio_format=AudioFormat(encoding="pcm_s16le", sample_rate=16000),
-                        http_headers=headers,
-                        timeout_ms=int(req["timeout"] * 1000),
-                    ):
-                        if UnknownRealtimeEvent is not None and isinstance(event, UnknownRealtimeEvent):
-                            continue
-                        ev_type = getattr(event, "type", None)
-                        if ev_type == "transcription.text.delta":
-                            text = getattr(event, "text", None)
-                            if isinstance(text, str):
-                                state.deltas.append(text)
-                                with suppress(Exception):
-                                    await agent.client.session_update(
-                                        session_id=session.id,
-                                        update=agent_message_chunk(
-                                            session_update="agent_message_chunk",
-                                            message_id=stream_id,
-                                            content=text_content_block(type="text", text=""),
-                                            field_meta={"hermes_stt_delta": text, "streamId": stream_id},
-                                        ),
-                                    )
-                        elif ev_type == "transcription.done":
-                            break
-                        elif ev_type == "error" or type(event).__name__ == "RealtimeTranscriptionError":
-                            err = getattr(event, "error", None)
-                            err_msg = str(getattr(err, "message", "")) if err is not None else ""
-                            if _EMPTY_RECORDING_MARKER in err_msg:
+                async with get_timeout()(req["timeout"]):
+                    async with borrow_http_client(
+                        config,
+                        timeout_s=req["timeout"],
+                        follow_redirects=follow_redirects,
+                        headers=headers,
+                        httpx2_mod=httpx2_mod,
+                        vibe_client_cls=vibe_client_cls,
+                        build_ssl_context_fn=build_ssl_context_fn,
+                        unused_sync_client=unused_sync_client,
+                    ) as (http_client, sync_client):
+                        client_kwargs = {
+                            "api_key": "",
+                            "server_url": server_url,
+                            "async_client": http_client,
+                            "retry_config": no_retry,
+                            "timeout_ms": int(req["timeout"] * 1000),
+                        }
+                        if sync_client is not None:
+                            client_kwargs["client"] = sync_client
+                        client = mistral_cls(**client_kwargs)
+                        async for event in client.audio.realtime.transcribe_stream(
+                            audio_stream=_iter_queue(),
+                            model=model,
+                            audio_format=AudioFormat(encoding="pcm_s16le", sample_rate=16000),
+                            http_headers=headers,
+                            timeout_ms=int(req["timeout"] * 1000),
+                        ):
+                            if UnknownRealtimeEvent is not None and isinstance(event, UnknownRealtimeEvent):
+                                continue
+                            ev_type = getattr(event, "type", None)
+                            if ev_type == "transcription.text.delta":
+                                text = getattr(event, "text", None)
+                                if isinstance(text, str):
+                                    state.deltas.append(text)
+                                    with suppress(Exception):
+                                        await agent.client.session_update(
+                                            session_id=session.id,
+                                            update=agent_message_chunk(
+                                                session_update="agent_message_chunk",
+                                                message_id=stream_id,
+                                                content=text_content_block(type="text", text=""),
+                                                field_meta={"hermes_stt_delta": text, "streamId": stream_id},
+                                            ),
+                                        )
+                            elif ev_type == "transcription.done":
                                 break
-                            sanitized = _sanitize_error_text(err_msg, secrets=(cred_token,))
-                            state.error = sanitized or "Realtime transcription failed"
-                            break
+                            elif ev_type == "error" or type(event).__name__ == "RealtimeTranscriptionError":
+                                err = getattr(event, "error", None)
+                                err_msg = str(getattr(err, "message", "")) if err is not None else ""
+                                if _EMPTY_RECORDING_MARKER in err_msg:
+                                    break
+                                sanitized = _sanitize_error_text(err_msg, secrets=redact_secrets)
+                                state.error = sanitized or "Realtime transcription failed"
+                                break
             except asyncio.CancelledError:
                 raise
+            except TimeoutError:
+                state.error = "Realtime transcription timed out"
             except RuntimeError as exc:
                 if "Connection is closed" in str(exc) and (stream_ended or state.ending):
                     return

@@ -901,15 +901,24 @@ class VibeAudioTest(unittest.TestCase):
                 VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": s_closed["streamId"]})
             self.assertEqual(end_closed["text"], "partial ok")
 
-            # Mid-stream error -> propagated (sanitized, redacts bearer token).
+            # Mid-stream error -> propagated (sanitized from headers, never reads credential.token).
+            class NoTokenSnapshot:
+                headers = {"Authorization": f"Bearer {SECRET_HEADER}", "X-Custom-Key": "KEYMARK-custom-hdr"}
+                revision = "rev-no-tok"
+                follow_redirects = False
+
+                @property
+                def token(self):
+                    raise AssertionError("credential.token must not be read")
+
             async def rt_err(*, audio_stream, **kwargs):
                 yield SimpleNamespace(
                     type="error",
-                    error=SimpleNamespace(message=f"Bad input Bearer {SECRET_HEADER} {SECRET_HEADER}"),
+                    error=SimpleNamespace(message=f"Bad input {SECRET_HEADER} KEYMARK-custom-hdr"),
                 )
 
             agent_err = self._make_patched_agent(
-                session, make_config(FakeCredentials([make_snapshot()])),
+                session, make_config(FakeCredentials([NoTokenSnapshot()])),
                 FakeAudioMistral(realtime_fn=rt_err), FakeHttpClient([]))
             s_err = await agent_err.ext_method(VNC.STT_STREAM_START_METHOD, {"sessionId": session.id})
             await asyncio.sleep(0.02)
@@ -917,8 +926,45 @@ class VibeAudioTest(unittest.TestCase):
                 await agent_err.ext_method(
                     VNC.STT_STREAM_END_METHOD, {"sessionId": session.id, "streamId": s_err["streamId"]})
             self.assertNotIn(SECRET_HEADER, repr(ctx.exception.data))
+            self.assertNotIn("KEYMARK-custom-hdr", repr(ctx.exception.data))
 
         asyncio.run(run_lifecycle())
+
+    def test_realtime_stt_lifetime_timeout_closes_http_client_and_sets_error(self):
+        class ShortWatchdog:
+            def __init__(self, secs):
+                self._cm = asyncio.timeout(0.02)
+
+            async def __aenter__(self):
+                return await self._cm.__aenter__()
+
+            async def __aexit__(self, *args):
+                return await self._cm.__aexit__(*args)
+
+        async def rt_hang(*, audio_stream, **kwargs):
+            await asyncio.sleep(5)
+            yield SimpleNamespace(type="transcription.done")
+
+        async def run_timeout():
+            session = make_session()
+            http_instances = []
+            agent = self._make_patched_agent(
+                session, make_config(FakeCredentials([make_snapshot()])),
+                FakeAudioMistral(realtime_fn=rt_hang), FakeHttpClient(http_instances))
+            with patch.object(VNC, "_timeout", ShortWatchdog):
+                started = await agent.ext_method(
+                    VNC.STT_STREAM_START_METHOD, {"sessionId": session.id, "timeout": 10})
+                await asyncio.sleep(0.08)
+                self.assertEqual(len(http_instances), 1)
+                self.assertTrue(http_instances[0].exited)
+                with self.assertRaises(RequestError) as ctx:
+                    await agent.ext_method(
+                        VNC.STT_STREAM_END_METHOD,
+                        {"sessionId": session.id, "streamId": started["streamId"]},
+                    )
+                self.assertEqual(ctx.exception.data, {"details": "Realtime transcription timed out"})
+
+        asyncio.run(run_timeout())
 
     def test_realtime_stt_max_4_per_session_and_close_session_cleanup(self):
         async def run_limit_and_close():

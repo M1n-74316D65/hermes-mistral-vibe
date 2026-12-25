@@ -740,7 +740,7 @@ class VoicePluginTest(unittest.TestCase):
         fake_w.request = lambda method, params, *, deadline, on_notification=None: (
             {"voices": [
                 {"id": "bad id!", "name": "Drop", "languages": ["en"], "gender": "female"},
-                {"id": "v_ok", "name": "Clean\x00Name", "languages": ["en", "bad lang!"], "gender": "neutral"},
+                {"id": "v_ok", "name": "Clean\x00\x85\x9b\u200b\u202e\ufeffName", "languages": ["en", "bad lang!"], "gender": "neutral"},
                 {"id": "v_two", "name": "Second", "languages": "oops", "gender": "unknown"},
             ]} if method == self.audio.VOICES_RPC else (
                 {"protocolVersion": 1} if method == "initialize" else (
@@ -849,14 +849,17 @@ class VoicePluginTest(unittest.TestCase):
                 list(self.audio.stream_tts("hello", fmt="pcm"))
         self.assertNotIn(secret_b64, str(ctx.exception))
 
-        # Shared-pool lease receives cancel stream object.
+        # Shared-pool lease receives cancel stream object and inherits caller ContextVars.
         from contextlib import contextmanager
+        from contextvars import ContextVar
 
+        scope_var = ContextVar("test_hermes_scope", default="unset")
         received = {}
 
         @contextmanager
         def shared_lease(*, deadline, requested_model=None, stream=None, cwd=None):
             received["stream"] = stream
+            received["scope"] = scope_var.get()
             sw = types.SimpleNamespace(session={"sessionId": "shared-s"})
 
             def req(method, params, *, deadline, on_notification=None):
@@ -870,23 +873,31 @@ class VoicePluginTest(unittest.TestCase):
         prof = types.SimpleNamespace(process_command=launcher, lease_shared_worker=shared_lease)
         fake_providers = types.ModuleType("providers")
         fake_providers.get_provider_profile = lambda name: prof if name == "mistral-acp" else None
-        with patch.dict(sys.modules, {"providers": fake_providers}), \
-                patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False), \
-                patch.object(self.audio, "pool_home", return_value=str(self.tmp)), \
-                patch.object(self.audio, "resolve_launcher", return_value=launcher):
-            self.assertEqual(list(self.audio.stream_tts("hi")), [b"pcm-1"])
+        tok = scope_var.set("local-profile-ctx")
+        try:
+            with patch.dict(sys.modules, {"providers": fake_providers}), \
+                    patch.dict(os.environ, {"MISTRAL_ACP_LAUNCHER": ""}, clear=False), \
+                    patch.object(self.audio, "pool_home", return_value=str(self.tmp)), \
+                    patch.object(self.audio, "resolve_launcher", return_value=launcher):
+                self.assertEqual(list(self.audio.stream_tts("hi")), [b"pcm-1"])
+        finally:
+            scope_var.reset(tok)
+        self.assertEqual(received["scope"], "local-profile-ctx")
         self.assertTrue(callable(getattr(received["stream"], "attach", None)))
         self.assertTrue(callable(getattr(received["stream"], "detach", None)))
         self.assertTrue(callable(getattr(received["stream"], "close", None)))
 
     def test_realtime_stt_handle_and_open_stream_session(self):
         provider = self.voice.MistralACPSTTProvider()
-        # Fail closed when pool_home() is None.
+        # Fail closed when pool_home() is None (including direct RealtimeSttHandle construction).
         with patch.object(self.audio, "pool_home", return_value=None):
             with self.assertRaises(RuntimeError):
                 provider.open_stream_session()
             with self.assertRaises(RuntimeError):
                 self.audio.start_stt_stream()
+            with patch.object(self.audio, "_lease_worker", side_effect=AssertionError("must not lease")):
+                with self.assertRaises(RuntimeError):
+                    self.audio.RealtimeSttHandle(home="/home/local", launcher="/usr/bin/true")
 
         # Zero audio -> empty success, never spawns handle.
         with patch.object(self.audio, "pool_home", return_value="/home/local"), \

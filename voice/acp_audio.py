@@ -4,6 +4,7 @@ import base64
 import binascii
 from collections import OrderedDict, deque
 from contextlib import contextmanager, suppress
+from contextvars import copy_context
 from itertools import count
 import json
 import logging
@@ -17,6 +18,7 @@ import subprocess
 import tempfile
 from threading import BoundedSemaphore, Lock, Thread, Timer
 from time import monotonic
+import unicodedata
 
 PROVIDER_NAME = "mistral-acp"
 TTS_RPC = "_hermes/v1/tts"
@@ -201,7 +203,7 @@ def _validate_bounded_timeout(timeout, low, high, label="audio"):
 def _clean_voice_name(raw_name, fallback_id):
     if not isinstance(raw_name, str):
         return fallback_id
-    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in raw_name)
+    cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in raw_name)
     cleaned = " ".join(cleaned.split())[:120].strip()
     return cleaned or fallback_id
 
@@ -784,7 +786,8 @@ def stream_tts(text, *, voice=None, model=None, fmt="opus", timeout=DEFAULT_TIME
         finally:
             queue.put(_END)
 
-    Thread(target=_produce, name="mistral-acp-tts-stream", daemon=True).start()
+    context = copy_context()
+    Thread(target=context.run, args=(_produce,), name="mistral-acp-tts-stream", daemon=True).start()
     try:
         while True:
             item = queue.get()
@@ -801,6 +804,8 @@ class RealtimeSttHandle:
     """Held Vibe ACP lease streaming live 16 kHz mono s16le PCM chunks."""
 
     def __init__(self, *, home, launcher, language=None, model=None, timeout=DEFAULT_TIMEOUT):
+        if pool_home() is None:
+            raise RuntimeError(_LOCAL_PROFILE_MESSAGE)
         self._lock = Lock()
         self._deltas = []
         self._closed = False
