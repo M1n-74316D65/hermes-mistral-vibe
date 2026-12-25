@@ -82,6 +82,50 @@ class NativeProviderTest(unittest.TestCase):
         assert isinstance(response, NS)
         self.assertEqual(response.choices[0].message.tool_calls[0].function.name, "read_file")
 
+    def test_forwards_response_format_and_sampling_options_only_when_set(self):
+        calls = []
+
+        class ACPBase:
+            @contextmanager
+            def _session(self, seconds, *, allow_file_requests):
+                def send(method, params, *, text_parts=None, reasoning_parts=None):
+                    calls.append((method, params))
+                    return RESULT
+                yield {"sessionId": "session"}, send
+
+            def _select_requested_model(self, session, request, requested):
+                pass
+
+        c = client_class(ACPBase, ContextVar("test", default=None), live_stream)()
+        c._create_chat_completion(
+            model="fixture",
+            messages=MESSAGES,
+            tools=[TOOL],
+            response_format=None,
+            top_p=None,
+            stop=None,
+            parallel_tool_calls=None,
+        )
+        _, payload = calls[-1]
+        for key in ("responseFormat", "topP", "stop", "parallelToolCalls"):
+            self.assertNotIn(key, payload)
+
+        rf = {"type": "json_schema", "json_schema": {"name": "out", "schema": {"type": "object"}}}
+        c._create_chat_completion(
+            model="fixture",
+            messages=MESSAGES,
+            tools=[TOOL],
+            response_format=rf,
+            top_p=0.0,
+            stop=["END"],
+            parallel_tool_calls=False,
+        )
+        _, payload = calls[-1]
+        self.assertEqual(payload["responseFormat"], rf)
+        self.assertEqual(payload["topP"], 0.0)
+        self.assertEqual(payload["stop"], ["END"])
+        self.assertIs(payload["parallelToolCalls"], False)
+
     def test_preserves_call_ids_and_usage(self):
         response = response_from_wire(RESULT, stream=True)
         assert isinstance(response, list)

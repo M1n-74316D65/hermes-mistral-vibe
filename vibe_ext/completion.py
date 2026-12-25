@@ -1,9 +1,15 @@
 """Completion and model-listing RPC handlers for vibe_ext."""
 import asyncio
+from contextvars import ContextVar
 import dataclasses
+import functools
+import inspect
 import json
+import math
 import re
 from types import SimpleNamespace
+from typing import Any
+import unicodedata
 from uuid import uuid4
 
 from .common import (
@@ -74,6 +80,140 @@ def _extract_model_aliases(offered_entries, offered_ids):
 
 
 
+_CHAT_EXTRA_KWARGS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "hermes_mistral_chat_extra_kwargs", default=None
+)
+
+
+def _valid_stop_str(item: Any) -> bool:
+    return isinstance(item, str) and 1 <= len(item) <= 256 and "\x00" not in item
+
+
+def validate_tool_choice(choice: Any, tool_rows: list[Any]) -> tuple[Any, bool]:
+    """Validate Hermes toolChoice and return (wire_tool_choice, send_tools)."""
+    if choice is None:
+        return None, True
+    if choice == "auto":
+        return ("auto" if tool_rows else None), True
+    if choice == "none":
+        return None, False
+    if choice in ("any", "required"):
+        if not tool_rows:
+            raise ValueError("Forced tool choice requires at least one tool")
+        return choice, True
+    if isinstance(choice, dict):
+        if choice.get("type") not in (None, "function"):
+            raise ValueError("Unsupported tool choice")
+        function = choice.get("function")
+        if not isinstance(function, dict):
+            raise ValueError("Unsupported tool choice")
+        name = function.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError("Unsupported tool choice")
+        if not any(row.function.name == name for row in tool_rows):
+            raise ValueError("Requested tool was not supplied")
+        return {"type": "function", "function": {"name": name}}, True
+    raise ValueError("Unsupported tool choice")
+
+
+def validate_response_format(raw: Any) -> dict[str, Any] | None:
+    """Validate responseFormat for text, json_object, or json_schema wire output."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("Unsupported response format")
+    kind = raw.get("type")
+    if kind == "text":
+        return {"type": "text"}
+    if kind == "json_object":
+        return {"type": "json_object"}
+    if kind == "json_schema":
+        js = raw.get("json_schema")
+        if not isinstance(js, dict):
+            raise ValueError("Unsupported response format")
+        name = js.get("name")
+        if (not isinstance(name, str) or not (1 <= len(name) <= 80) or not name.strip()
+                or any(unicodedata.category(ch) in ("Cc", "Cf") for ch in name)):
+            raise ValueError("Unsupported response format")
+        schema = js.get("schema")
+        if not isinstance(schema, dict):
+            raise ValueError("Unsupported response format")
+        normalized_js: dict[str, Any] = {"name": name, "schema": schema}
+        if "description" in js and js["description"] is not None:
+            if not isinstance(js["description"], str):
+                raise ValueError("Unsupported response format")
+            normalized_js["description"] = js["description"]
+        if "strict" in js and js["strict"] is not None:
+            if not isinstance(js["strict"], bool):
+                raise ValueError("Unsupported response format")
+            normalized_js["strict"] = js["strict"]
+        return {"type": "json_schema", "json_schema": normalized_js}
+    raise ValueError("Unsupported response format")
+
+
+def validate_extra_sampling(
+    params: dict[str, Any], *, has_tools: bool, allow_sampling: bool
+) -> dict[str, Any]:
+    """Validate topP, stop, and parallelToolCalls and return allowed Mistral Chat kwargs."""
+    extras: dict[str, Any] = {}
+    top_p = params.get("topP")
+    if top_p is not None:
+        if not isinstance(top_p, (int, float)) or isinstance(top_p, bool):
+            raise ValueError("Invalid topP")
+        try:
+            top_p_val = float(top_p)
+        except OverflowError:
+            raise ValueError("Invalid topP") from None
+        if not math.isfinite(top_p_val) or not (0.0 <= top_p_val <= 1.0):
+            raise ValueError("Invalid topP")
+        if allow_sampling:
+            extras["top_p"] = top_p_val
+    stop = params.get("stop")
+    if stop is not None:
+        if _valid_stop_str(stop):
+            extras["stop"] = stop
+        elif isinstance(stop, list) and 1 <= len(stop) <= 16 and all(_valid_stop_str(item) for item in stop):
+            extras["stop"] = list(stop)
+        else:
+            raise ValueError("Invalid stop sequence")
+    ptc = params.get("parallelToolCalls")
+    if ptc is not None:
+        if not isinstance(ptc, bool):
+            raise ValueError("Invalid parallelToolCalls")
+        if has_tools:
+            extras["parallel_tool_calls"] = ptc
+    return extras
+
+
+def _wrap_chat_method(orig):
+    if inspect.iscoroutinefunction(orig):
+        @functools.wraps(orig)
+        async def wrapped(self, *args, **kwargs):
+            extra = _CHAT_EXTRA_KWARGS.get()
+            if extra:
+                kwargs = {**kwargs, **extra}
+            return await orig(self, *args, **kwargs)
+    else:
+        @functools.wraps(orig)
+        def wrapped(self, *args, **kwargs):
+            extra = _CHAT_EXTRA_KWARGS.get()
+            if extra:
+                kwargs = {**kwargs, **extra}
+            return orig(self, *args, **kwargs)
+    wrapped._hermes_wrapped = True
+    wrapped._hermes_orig = orig
+    return wrapped
+
+
+def install_chat_kwarg_wrappers(chat_cls):
+    """Wrap Chat.complete_async and Chat.stream_async idempotently for task-scoped kwargs."""
+    for method_name in ("complete_async", "stream_async"):
+        orig = getattr(chat_cls, method_name, None)
+        if orig is None or getattr(orig, "_hermes_wrapped", False):
+            continue
+        setattr(chat_cls, method_name, _wrap_chat_method(orig))
+
+
 def _constant(value):
     def get():
         return value
@@ -97,6 +237,7 @@ def make_completion_handlers(deps):
     provider_auth_required = deps["provider_auth_required"]
     provider_stream_error = deps["provider_stream_error"]
     execute_mistral_completion = deps["execute_mistral_completion"]
+    sampling_fn = deps.get("sampling_fn")
     rust_message = deps["rust_message"]
     tool_row_cls = deps["tool_row_cls"]
     rust_tool_definition = deps["rust_tool_definition"]
@@ -123,16 +264,8 @@ def make_completion_handlers(deps):
         try:
             rows = prepare_messages(params["messages"], SimpleNamespace)
             tool_rows = prepare_tools(params.get("tools") or [], tool_row_cls)
-            choice = params.get("toolChoice")
-            if isinstance(choice, dict):
-                name = choice["function"]["name"]
-                if not any(row.function.name == name for row in tool_rows):
-                    raise ValueError("Requested tool was not supplied")
-                raise ValueError("Mistral Vibe 3.2.8 cannot force a tool choice")
-            if choice in ("required", "any"):
-                raise ValueError("Mistral Vibe 3.2.8 cannot force a tool choice")
-            if choice not in (None, "auto", "none"):
-                raise ValueError("Unsupported tool choice")
+            wire_tool_choice, send_tools = validate_tool_choice(params.get("toolChoice"), tool_rows)
+            resp_fmt = validate_response_format(params.get("responseFormat"))
             messages = []
             tool_names = {}
             for row in rows:
@@ -195,7 +328,7 @@ def make_completion_handlers(deps):
                         user_content = [{"type": "text", "text": row.content or ""}]
                     messages.append(rust_message.validate_python(
                         {"role": row.role, "content": user_content}))
-            tools_to_send = [] if choice == "none" else [
+            tools_to_send = [] if not send_tools else [
                 rust_tool_definition(name=row.function.name,
                                      description=row.function.description,
                                      parameters=row.function.parameters)
@@ -223,10 +356,6 @@ def make_completion_handlers(deps):
             call_config = dataclasses.replace(config, **changes)
         except (AttributeError, TypeError):
             raise invalid_exc(runtime_error) from None
-        # N5.6.
-        metadata = dict(attr_fn(config, "completion_metadata")(
-            "agent", 1 if call_type_for(params["messages"]) == "secondary_call" else 0))
-        metadata["message_id"] = str(uuid4())
         route = attr_fn(call_config, "active_model")
         # B1, B10: a temperature Hermes sends, from 0 to 1.5 (Mistral's bounds), and the reasoning word it sends go
         # on one per-call copy of the route; any other value leaves the route as it is. The session's route is
@@ -247,6 +376,27 @@ def make_completion_handlers(deps):
                 route = dataclasses.replace(route, **route_changes)
             except (AttributeError, TypeError):
                 raise invalid_exc(runtime_error) from None
+        if callable(sampling_fn):
+            try:
+                allow_sampling = bool(sampling_fn(route))
+            except AttributeError:
+                allow_sampling = not bool(getattr(route, "picks_own_sampling", False))
+        else:
+            allow_sampling = not bool(getattr(route, "picks_own_sampling", False))
+        try:
+            extra_kwargs = validate_extra_sampling(
+                params, has_tools=bool(tools_to_send), allow_sampling=allow_sampling
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise invalid_exc(str(exc)) from exc
+        if wire_tool_choice is not None and tools_to_send:
+            extra_kwargs["tool_choice"] = wire_tool_choice
+        if resp_fmt is not None:
+            extra_kwargs["response_format"] = resp_fmt
+        # N5.6.
+        metadata = dict(attr_fn(config, "completion_metadata")(
+            "agent", 1 if call_type_for(params["messages"]) == "secondary_call" else 0))
+        metadata["message_id"] = str(uuid4())
         # N9: which watchdog window is current, for the timeout error.
         bound, which = (first_token, "firstToken") if stream else (total, "total")
         stream_id = str(uuid4())
@@ -284,6 +434,7 @@ def make_completion_handlers(deps):
                 raise _StreamRestart()
 
         async def run_harness(snapshot, harness_config):
+            token = _CHAT_EXTRA_KWARGS.set(extra_kwargs or None)
             try:
                 return await execute_mistral_completion(
                     messages, tools_to_send, harness_config, snapshot, route,
@@ -295,6 +446,8 @@ def make_completion_handlers(deps):
                     # The failure that caused the retry, mapped by the N7 boundary like any other.
                     raise cause from None
                 raise
+            finally:
+                _CHAT_EXTRA_KWARGS.reset(token)
 
         async def attempt():
             # N6: the credential comes from the config's own protocol, never from _credential_wait.

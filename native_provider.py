@@ -307,6 +307,14 @@ def client_class(base, stream_context, live, warm=None):
                     payload["reasoning"] = effort
                 if (limit := options.get("max_tokens") or options.get("max_completion_tokens")) is not None:
                     payload["maxTokens"] = limit
+                if options.get("response_format") is not None:
+                    payload["responseFormat"] = options["response_format"]
+                if options.get("top_p") is not None:
+                    payload["topP"] = options["top_p"]
+                if options.get("stop") is not None:
+                    payload["stop"] = options["stop"]
+                if options.get("parallel_tool_calls") is not None:
+                    payload["parallelToolCalls"] = options["parallel_tool_calls"]
                 # Vibe refuses a total above one day and would fall back to its 120 s default.
                 payload["timeouts"] = dict(timeouts, total=min(86400.0, max(1.0, deadline - monotonic() - 2.0)))
                 if affinity is not None:

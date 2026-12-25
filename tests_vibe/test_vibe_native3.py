@@ -14,9 +14,11 @@ import contextlib
 import dataclasses
 import gc
 import importlib
+import inspect
 import io
 import json
 import logging
+import math
 import os
 import shutil
 import sys
@@ -36,7 +38,6 @@ CONV_2 = "a" * 64
 METHOD = "hermes/v1/complete"
 STEP1_TEXT = "Hermes native completion requires Vibe's unified session runtime"
 PROMPT_TEXT = "The Vibe agent loop is disabled: Hermes owns the tool loop"
-FORCE_TEXT = "Mistral Vibe 3.2.8 cannot force a tool choice"
 AUTH_DETAILS = "Mistral Vibe sign-in required"
 API_DETAILS = "Mistral API error"
 NETWORK_DETAILS = "Network error"
@@ -968,51 +969,431 @@ class VibeNative3Test(unittest.TestCase):
             self.assertIs(self.adapter._adapter_config, self.config)
 
     def test_tool_choice(self):
-        """V8 (N5 step 4): toolChoice None/auto send the tools, none sends none, forcing is refused."""
+        """V8 (N5 step 4): toolChoice None/auto/forced send tools, none sends none, invalid raises."""
+        chat_mod = importlib.import_module("mistralai.client.chat")
+        chat_cls = chat_mod.Chat
+        seen_kwargs = []
+
+        async def fake_complete(chat_self, *args, **kwargs):
+            seen_kwargs.append(("complete", dict(kwargs)))
+            return self.default_result()
+
+        async def fake_stream(chat_self, *args, **kwargs):
+            seen_kwargs.append(("stream", dict(kwargs)))
+            return self.default_result()
+
+        chat_stub = chat_cls.__new__(chat_cls)
+
+        async def chat_recorder(messages, tools, config, credential, route, *, stream=True,
+                                metadata=None, on_retry=None, on_delta=None, malformed=None):
+            self.calls.append({
+                "messages": messages, "tools": tools, "config": config, "credential": credential,
+                "route": route, "stream": stream, "metadata": metadata,
+            })
+            base_kwargs = {"model": route.model, "messages": messages}
+            if tools:
+                base_kwargs["tools"] = tools
+                base_kwargs["parallel_tool_calls"] = True
+            if stream:
+                return await chat_stub.stream_async(**base_kwargs)
+            return await chat_stub.complete_async(**base_kwargs)
+
+        with (
+            patch.object(chat_cls, "complete_async", fake_complete),
+            patch.object(chat_cls, "stream_async", fake_stream),
+            patch.object(HARNESS_MODULE, "execute_mistral_completion", chat_recorder),
+        ):
+            class ToolAgent(VibeAcpAgent):
+                pass
+
+            VNC.install(ToolAgent)
+            tool_agent = ToolAgent.__new__(ToolAgent)
+            tool_agent.sessions = {"s1": SimpleNamespace(id="s1")}
+            tool_agent.client = self.agent.client
+
+            forced_fn = {"type": "function", "function": {"name": "read_file"}}
+            cases = [
+                ("toolChoice None", None, "sent", None),
+                ("auto", "auto", "sent", "auto"),
+                ("none", "none", "empty", None),
+                ("required", "required", "sent", "required"),
+                ("any", "any", "sent", "any"),
+                ("a named function that is supplied", forced_fn, "sent", forced_fn),
+                ("a named function without type", {"function": {"name": "read_file"}}, "sent", forced_fn),
+                ("a named function that is missing",
+                 {"type": "function", "function": {"name": "missing"}}, "not_supplied", None),
+                ("sometimes", "sometimes", "unsupported", None),
+            ]
+            texts = {"not_supplied": "Requested tool was not supplied",
+                     "unsupported": "Unsupported tool choice"}
+            for stream in (False, True):
+                expected_kind = "stream" if stream else "complete"
+                for label, choice, outcome, expected_wire in cases:
+                    with self.subTest(stream=stream, case=label):
+                        self.reset()
+                        seen_kwargs.clear()
+                        params = {"tools": [READ_FILE_TOOL], "stream": stream, "toolChoice": choice}
+                        if outcome in ("sent", "empty"):
+                            self.call(agent=tool_agent, **params)
+                            self.assertEqual(len(self.calls), 1)
+                            self.assertEqual(len(seen_kwargs), 1)
+                            kind, kw = seen_kwargs[0]
+                            self.assertEqual(kind, expected_kind)
+                            tools = self.calls[0]["tools"]
+                            if outcome == "sent":
+                                self.assertEqual(len(tools), 1)
+                                self.assertIsInstance(tools[0], RustToolDefinition)
+                                self.assertEqual(tools[0].name, "read_file")
+                                self.assertEqual(tools[0].parameters, READ_FILE_TOOL["function"]["parameters"])
+                                self.assertTrue(tools[0].description.startswith("Read a file."))
+                                self.assertIn("first_content_line", tools[0].description)
+                            else:
+                                self.assertEqual(tools, [])
+                            if expected_wire is None:
+                                self.assertNotIn("tool_choice", kw)
+                            else:
+                                self.assertEqual(kw["tool_choice"], expected_wire)
+                        else:
+                            with self.assertRaises(InvalidRequestError) as ctx:
+                                self.call(agent=tool_agent, **params)
+                            self.assertIs(type(ctx.exception), InvalidRequestError)
+                            self.assertEqual(ctx.exception.code, -32602)
+                            self.assertEqual(str(ctx.exception), texts[outcome])
+                            self.assertEqual(self.calls, [])
+                            self.assertEqual(seen_kwargs, [])
+            with self.subTest(case="no tools parameter"):
+                self.reset()
+                seen_kwargs.clear()
+                self.call(agent=tool_agent, stream=False)
+                self.assertEqual(len(self.calls), 1)
+                self.assertEqual(self.calls[0]["tools"], [])
+                self.assertNotIn("tool_choice", seen_kwargs[0][1])
+            with self.subTest(case="auto without tools omits tool_choice"):
+                self.reset()
+                seen_kwargs.clear()
+                self.call(agent=tool_agent, stream=False, toolChoice="auto")
+                self.assertEqual(len(self.calls), 1)
+                self.assertNotIn("tool_choice", seen_kwargs[0][1])
+
+    def test_tool_choice_response_format_and_sampling_validation_errors(self):
+        """Task 3: invalid toolChoice, responseFormat, topP, stop, parallelToolCalls fail safely."""
+        secret = "SECRET-PAYLOAD-MARKER-98765"
+        self.assertTrue(callable(VNC.validate_tool_choice))
+        self.assertTrue(callable(VNC.validate_response_format))
+        self.assertTrue(callable(VNC.validate_extra_sampling))
+
+        # Sampling-locked route still rejects invalid topP.
+        locked_cfg = dataclasses.replace(
+            self.config, active_model=LocalModelRoute(model="locked-model", picks_own_sampling=True)
+        )
+        self.agent.sessions["locked"] = SimpleNamespace(id="locked")
+        locked_adapter = Adapter("locked", locked_cfg)
+        self.assertIs(locked_adapter._adapter_config, locked_cfg)
+
         cases = [
-            ("toolChoice None", None, "sent"),
-            ("auto", "auto", "sent"),
-            ("none", "none", "empty"),
-            ("required", "required", "forbidden"),
-            ("any", "any", "forbidden"),
-            ("a named function that is supplied",
-             {"type": "function", "function": {"name": "read_file"}}, "forbidden"),
-            ("a named function that is missing",
-             {"type": "function", "function": {"name": "missing"}}, "not_supplied"),
-            ("sometimes", "sometimes", "unsupported"),
+            ("required with no tools", {"toolChoice": "required"},
+             "Forced tool choice requires at least one tool", "s1"),
+            ("any with no tools", {"toolChoice": "any"},
+             "Forced tool choice requires at least one tool", "s1"),
+            ("missing named tool", {"tools": [READ_FILE_TOOL],
+                                    "toolChoice": {"type": "function", "function": {"name": secret}}},
+             "Requested tool was not supplied", "s1"),
+            ("bad toolChoice str", {"toolChoice": secret}, "Unsupported tool choice", "s1"),
+            ("bad toolChoice int", {"toolChoice": 123}, "Unsupported tool choice", "s1"),
+            ("bad toolChoice bool", {"toolChoice": True}, "Unsupported tool choice", "s1"),
+            ("bad toolChoice type", {"tools": [READ_FILE_TOOL],
+                                     "toolChoice": {"type": secret, "function": {"name": "read_file"}}},
+             "Unsupported tool choice", "s1"),
+            ("bad toolChoice fn shape", {"tools": [READ_FILE_TOOL],
+                                         "toolChoice": {"type": "function", "function": secret}},
+             "Unsupported tool choice", "s1"),
+            ("bad toolChoice empty name", {"tools": [READ_FILE_TOOL],
+                                           "toolChoice": {"type": "function", "function": {"name": ""}}},
+             "Unsupported tool choice", "s1"),
+            ("bad toolChoice int name", {"tools": [READ_FILE_TOOL],
+                                         "toolChoice": {"type": "function", "function": {"name": 7}}},
+             "Unsupported tool choice", "s1"),
+            ("rf non-dict", {"responseFormat": secret}, "Unsupported response format", "s1"),
+            ("rf unknown type", {"responseFormat": {"type": secret}}, "Unsupported response format", "s1"),
+            ("rf missing json_schema", {"responseFormat": {"type": "json_schema"}},
+             "Unsupported response format", "s1"),
+            ("rf non-dict json_schema", {"responseFormat": {"type": "json_schema", "json_schema": secret}},
+             "Unsupported response format", "s1"),
+            ("rf empty name", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "", "schema": {}}}}, "Unsupported response format", "s1"),
+            ("rf whitespace name", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "   ", "schema": {}}}}, "Unsupported response format", "s1"),
+            ("rf long name", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "a" * 81, "schema": {}}}}, "Unsupported response format", "s1"),
+            ("rf Cc name", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "ok\x00" + secret, "schema": {}}}}, "Unsupported response format", "s1"),
+            ("rf Cf name", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "ok\u200b" + secret, "schema": {}}}}, "Unsupported response format", "s1"),
+            ("rf non-dict schema", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "out", "schema": secret}}}, "Unsupported response format", "s1"),
+            ("rf bad description", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "out", "schema": {}, "description": 123}}}, "Unsupported response format", "s1"),
+            ("rf bad strict", {"responseFormat": {"type": "json_schema", "json_schema": {
+                "name": "out", "schema": {}, "strict": "yes"}}}, "Unsupported response format", "s1"),
+            ("topP bool true", {"topP": True}, "Invalid topP", "s1"),
+            ("topP bool false", {"topP": False}, "Invalid topP", "s1"),
+            ("topP nan", {"topP": math.nan}, "Invalid topP", "s1"),
+            ("topP inf", {"topP": math.inf}, "Invalid topP", "s1"),
+            ("topP neg inf", {"topP": -math.inf}, "Invalid topP", "s1"),
+            ("topP > 1", {"topP": 1.5}, "Invalid topP", "s1"),
+            ("topP < 0", {"topP": -0.1}, "Invalid topP", "s1"),
+            ("topP str", {"topP": secret}, "Invalid topP", "s1"),
+            ("topP huge int", {"topP": 10 ** 400}, "Invalid topP", "s1"),
+            ("topP invalid on locked route", {"topP": 1.5}, "Invalid topP", "locked"),
+            ("stop empty str", {"stop": ""}, "Invalid stop sequence", "s1"),
+            ("stop too long str", {"stop": secret * 20}, "Invalid stop sequence", "s1"),
+            ("stop nul str", {"stop": "a\x00" + secret}, "Invalid stop sequence", "s1"),
+            ("stop empty list", {"stop": []}, "Invalid stop sequence", "s1"),
+            ("stop too many", {"stop": [secret] * 17}, "Invalid stop sequence", "s1"),
+            ("stop list empty item", {"stop": [""]}, "Invalid stop sequence", "s1"),
+            ("stop list too long item", {"stop": ["x" * 257]}, "Invalid stop sequence", "s1"),
+            ("stop list nul item", {"stop": ["x\x00" + secret]}, "Invalid stop sequence", "s1"),
+            ("stop list non-str", {"stop": [42]}, "Invalid stop sequence", "s1"),
+            ("stop int", {"stop": 42}, "Invalid stop sequence", "s1"),
+            ("ptc str", {"parallelToolCalls": secret}, "Invalid parallelToolCalls", "s1"),
+            ("ptc int", {"parallelToolCalls": 1}, "Invalid parallelToolCalls", "s1"),
+            ("ptc list", {"parallelToolCalls": []}, "Invalid parallelToolCalls", "s1"),
         ]
-        self.assertEqual(len(cases), 8)
-        texts = {"forbidden": FORCE_TEXT, "not_supplied": "Requested tool was not supplied",
-                 "unsupported": "Unsupported tool choice"}
-        for label, choice, outcome in cases:
+        for label, params, expected_msg, sid in cases:
             with self.subTest(case=label):
                 self.reset()
-                params = {"tools": [READ_FILE_TOOL], "stream": False, "toolChoice": choice}
-                if outcome in ("sent", "empty"):
-                    self.call(**params)
-                    self.assertEqual(len(self.calls), 1)
-                    tools = self.calls[0]["tools"]
-                    if outcome == "sent":
-                        self.assertEqual(len(tools), 1)
-                        self.assertIsInstance(tools[0], RustToolDefinition)
-                        self.assertEqual(tools[0].name, "read_file")
-                        self.assertEqual(tools[0].parameters, READ_FILE_TOOL["function"]["parameters"])
-                        self.assertTrue(tools[0].description.startswith("Read a file."))
-                        self.assertIn("first_content_line", tools[0].description)
-                    else:
-                        self.assertEqual(tools, [])
-                else:
-                    with self.assertRaises(InvalidRequestError) as ctx:
-                        self.call(**params)
-                    self.assertIs(type(ctx.exception), InvalidRequestError)
-                    self.assertEqual(ctx.exception.code, -32602)
-                    self.assertEqual(str(ctx.exception), texts[outcome])
-                    self.assertEqual(self.calls, [])
-        with self.subTest(case="no tools parameter"):
-            self.reset()
-            self.call(stream=False)
-            self.assertEqual(len(self.calls), 1)
-            self.assertEqual(self.calls[0]["tools"], [])
+                meta_before = len(self.metadata_calls)
+                with self.assertRaises(InvalidRequestError) as ctx:
+                    self.call(sessionId=sid, stream=False, **params)
+                self.assertIs(type(ctx.exception), InvalidRequestError)
+                self.assertEqual(ctx.exception.code, -32602)
+                self.assertEqual(str(ctx.exception), expected_msg)
+                self.assertNotIn(secret, str(ctx.exception))
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.credentials.calls, 0)
+                self.assertEqual(len(self.metadata_calls), meta_before)
+
+    def test_chat_kwarg_wrapper_forwards_options_and_idempotency(self):
+        """Task 3: response_format, top_p, stop, parallel_tool_calls reach Chat; install is idempotent."""
+        chat_mod = importlib.import_module("mistralai.client.chat")
+        chat_cls = chat_mod.Chat
+        seen = []
+        fail_next = False
+
+        async def fake_complete(chat_self, *args, **kwargs):
+            seen.append(("complete", dict(kwargs)))
+            if fail_next:
+                raise RuntimeError("boom")
+            return self.default_result()
+
+        async def fake_stream(chat_self, *args, **kwargs):
+            seen.append(("stream", dict(kwargs)))
+            if fail_next:
+                raise RuntimeError("boom")
+            return self.default_result()
+
+        chat_stub = chat_cls.__new__(chat_cls)
+
+        async def chat_recorder(messages, tools, config, credential, route, *, stream=True,
+                                metadata=None, on_retry=None, on_delta=None, malformed=None):
+            base_kwargs = {"model": route.model, "messages": messages}
+            if tools:
+                base_kwargs["tools"] = tools
+                base_kwargs["parallel_tool_calls"] = True
+            if stream:
+                return await chat_stub.stream_async(**base_kwargs)
+            return await chat_stub.complete_async(**base_kwargs)
+
+        locked_cfg = dataclasses.replace(
+            self.config, active_model=LocalModelRoute(model="locked-model", picks_own_sampling=True)
+        )
+        self.agent.sessions["locked"] = SimpleNamespace(id="locked")
+        locked_adapter = Adapter("locked", locked_cfg)
+        self.assertIs(locked_adapter._adapter_config, locked_cfg)
+
+        with (
+            patch.object(chat_cls, "complete_async", fake_complete),
+            patch.object(chat_cls, "stream_async", fake_stream),
+            patch.object(HARNESS_MODULE, "execute_mistral_completion", chat_recorder),
+        ):
+            class WrapAgent(VibeAcpAgent):
+                pass
+
+            VNC.install(WrapAgent)
+            first_complete = chat_cls.complete_async
+            first_stream = chat_cls.stream_async
+            self.assertTrue(getattr(first_complete, "_hermes_wrapped", False))
+            self.assertTrue(getattr(first_stream, "_hermes_wrapped", False))
+            self.assertTrue(inspect.iscoroutinefunction(first_complete))
+            self.assertTrue(inspect.iscoroutinefunction(first_stream))
+
+            # Calling install() twice must not double-wrap.
+            VNC.install(WrapAgent)
+            self.assertIs(chat_cls.complete_async, first_complete)
+            self.assertIs(chat_cls.stream_async, first_stream)
+
+            wrap_agent = WrapAgent.__new__(WrapAgent)
+            wrap_agent.sessions = {"s1": SimpleNamespace(id="s1"), "locked": SimpleNamespace(id="locked")}
+            wrap_agent.client = self.agent.client
+
+            schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+            rf_schema = {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": schema, "description": "desc", "strict": True},
+            }
+            for stream in (False, True):
+                with self.subTest(stream=stream, case="all options forwarded"):
+                    seen.clear()
+                    stop_list = ["END", "STOP"]
+                    self.call(
+                        agent=wrap_agent,
+                        stream=stream,
+                        tools=[READ_FILE_TOOL],
+                        toolChoice="required",
+                        responseFormat=rf_schema,
+                        topP=0.5,
+                        stop=stop_list,
+                        parallelToolCalls=False,
+                    )
+                    self.assertEqual(len(seen), 1)
+                    kind, kw = seen[0]
+                    self.assertEqual(kind, "stream" if stream else "complete")
+                    self.assertEqual(kw["tool_choice"], "required")
+                    self.assertEqual(kw["response_format"], rf_schema)
+                    self.assertEqual(kw["top_p"], 0.5)
+                    self.assertEqual(kw["stop"], ["END", "STOP"])
+                    self.assertIsNot(kw["stop"], stop_list)
+                    self.assertIs(kw["parallel_tool_calls"], False)
+                    self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
+
+                with self.subTest(stream=stream, case="json_object and string stop"):
+                    seen.clear()
+                    self.call(
+                        agent=wrap_agent,
+                        stream=stream,
+                        responseFormat={"type": "json_object"},
+                        stop="DONE",
+                        parallelToolCalls=False,  # omitted because tools=[]
+                    )
+                    _, kw = seen[0]
+                    self.assertEqual(kw["response_format"], {"type": "json_object"})
+                    self.assertEqual(kw["stop"], "DONE")
+                    self.assertNotIn("parallel_tool_calls", kw)
+
+                with self.subTest(stream=stream, case="json_schema strips None optional fields"):
+                    seen.clear()
+                    self.call(
+                        agent=wrap_agent,
+                        stream=stream,
+                        responseFormat={"type": "json_schema", "json_schema": {
+                            "name": "s", "schema": schema, "description": None, "strict": None,
+                        }},
+                    )
+                    self.assertEqual(seen[0][1]["response_format"], {
+                        "type": "json_schema", "json_schema": {"name": "s", "schema": schema},
+                    })
+
+            with self.subTest(case="text response format and sampling-locked route omits top_p"):
+                seen.clear()
+                self.call(
+                    agent=wrap_agent,
+                    sessionId="locked",
+                    stream=False,
+                    responseFormat={"type": "text"},
+                    topP=0.5,
+                    stop="HALT",
+                )
+                _, kw = seen[0]
+                self.assertEqual(kw["response_format"], {"type": "text"})
+                self.assertEqual(kw["stop"], "HALT")
+                self.assertNotIn("top_p", kw)
+
+            with self.subTest(case="ContextVar resets on exception"):
+                seen.clear()
+                fail_next = True
+                with self.assertRaises(RequestError):
+                    self.call(agent=wrap_agent, stream=False, responseFormat={"type": "json_object"})
+                fail_next = False
+                self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
+
+    def test_chat_kwarg_wrapper_concurrent_isolation(self):
+        """Task 3: concurrent asyncio.gather calls keep _CHAT_EXTRA_KWARGS isolated per task."""
+        chat_mod = importlib.import_module("mistralai.client.chat")
+        chat_cls = chat_mod.Chat
+        observed = []
+
+        async def fake_complete(chat_self, *args, **kwargs):
+            observed.append(dict(kwargs))
+            return self.default_result()
+
+        chat_stub = chat_cls.__new__(chat_cls)
+
+        async def main():
+            entered = 0
+            both = asyncio.Event()
+
+            async def barrier_recorder(messages, tools, config, credential, route, *, stream=True,
+                                       metadata=None, on_retry=None, on_delta=None, malformed=None):
+                nonlocal entered
+                entered += 1
+                if entered == 2:
+                    both.set()
+                await both.wait()
+                return await chat_stub.complete_async(
+                    model=route.model, messages=messages, tools=tools, parallel_tool_calls=True
+                )
+
+            with (
+                patch.object(chat_cls, "complete_async", fake_complete),
+                patch.object(HARNESS_MODULE, "execute_mistral_completion", barrier_recorder),
+            ):
+                class ConcAgent(VibeAcpAgent):
+                    pass
+
+                VNC.install(ConcAgent)
+                conc_agent = ConcAgent.__new__(ConcAgent)
+                conc_agent.sessions = {"s1": SimpleNamespace(id="s1")}
+                conc_agent.client = self.agent.client
+                rf_b = {"type": "json_schema", "json_schema": {"name": "b", "schema": {"type": "object"}}}
+                with patch.object(VNC, "_timeout", no_timeout):
+                    await asyncio.wait_for(asyncio.gather(
+                        conc_agent.ext_method(METHOD, {
+                            "sessionId": "s1",
+                            "messages": [{"role": "user", "content": "one"}],
+                            "tools": [READ_FILE_TOOL],
+                            "toolChoice": "required",
+                            "responseFormat": {"type": "json_object"},
+                            "topP": 0.2,
+                            "stop": ["A"],
+                            "parallelToolCalls": True,
+                        }),
+                        conc_agent.ext_method(METHOD, {
+                            "sessionId": "s1",
+                            "messages": [{"role": "user", "content": "two"}],
+                            "tools": [READ_FILE_TOOL],
+                            "toolChoice": {"type": "function", "function": {"name": "read_file"}},
+                            "responseFormat": rf_b,
+                            "topP": 0.9,
+                            "stop": ["B"],
+                            "parallelToolCalls": False,
+                        }),
+                    ), 10.0)
+
+        asyncio.run(main())
+        self.assertEqual(len(observed), 2)
+        by_stop = {tuple(kw["stop"]): kw for kw in observed}
+        self.assertEqual(set(by_stop), {("A",), ("B",)})
+        self.assertEqual(by_stop[("A",)]["tool_choice"], "required")
+        self.assertEqual(by_stop[("A",)]["response_format"], {"type": "json_object"})
+        self.assertEqual(by_stop[("A",)]["top_p"], 0.2)
+        self.assertIs(by_stop[("A",)]["parallel_tool_calls"], True)
+        self.assertEqual(by_stop[("B",)]["tool_choice"],
+                         {"type": "function", "function": {"name": "read_file"}})
+        self.assertEqual(by_stop[("B",)]["response_format"],
+                         {"type": "json_schema", "json_schema": {"name": "b", "schema": {"type": "object"}}})
+        self.assertEqual(by_stop[("B",)]["top_p"], 0.9)
+        self.assertIs(by_stop[("B",)]["parallel_tool_calls"], False)
+        self.assertIsNone(VNC._CHAT_EXTRA_KWARGS.get())
 
     def test_secrets_never_leave(self):
         """N6 threat model: no marker reaches an answer, stderr, a log record or VIBE_HOME."""

@@ -133,6 +133,12 @@ strip_asr_prefix = _common.strip_asr_prefix
 
 borrow_http_client = _http_pool.borrow_http_client
 
+_CHAT_EXTRA_KWARGS = _completion._CHAT_EXTRA_KWARGS
+validate_tool_choice = _completion.validate_tool_choice
+validate_response_format = _completion.validate_response_format
+validate_extra_sampling = _completion.validate_extra_sampling
+install_chat_kwarg_wrappers = _completion.install_chat_kwarg_wrappers
+
 validate_tts_params = _audio.validate_tts_params
 validate_stt_params = _audio.validate_stt_params
 
@@ -153,6 +159,7 @@ def install(agent_class):
     from acp import RequestError
     from acp.schema import AgentMessageChunk, AgentThoughtChunk, TextContentBlock
     from mistralai.client import Mistral
+    from mistralai.client.chat import Chat
     from mistralai.client.errors import MistralError
     from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
     from mistralai_vibe_local_harness.protocol import (
@@ -178,6 +185,7 @@ def install(agent_class):
 
     provider_stream_error = mistral_adapter.ProviderStreamError
     execute_mistral_completion = mistral_adapter.execute_mistral_completion
+    sampling_fn = getattr(mistral_adapter, "_sampling", None)
     unused_sync_client = getattr(mistral_adapter, "UNUSED_SYNC_HTTP_CLIENT", None)
 
     RUNTIME_ERROR = "Hermes native completion requires Vibe's unified session runtime"
@@ -218,6 +226,7 @@ def install(agent_class):
         "provider_auth_required": ProviderAuthRequired,
         "provider_stream_error": provider_stream_error,
         "execute_mistral_completion": execute_mistral_completion,
+        "sampling_fn": sampling_fn,
         "vibe_client_cls": VibeAsyncHTTPClient,
         "build_ssl_context": build_ssl_context,
         "get_user_agent": get_user_agent,
@@ -328,5 +337,6 @@ def install(agent_class):
 
     UnifiedHarnessBackendAdapter.__init__ = registering_init
     UnifiedHarnessBackendAdapter._start_mcp_discovery = no_mcp_discovery
+    _completion.install_chat_kwarg_wrappers(Chat)
     agent_class.ext_method = extension
     agent_class.prompt = reject_prompt
