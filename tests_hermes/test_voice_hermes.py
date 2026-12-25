@@ -59,7 +59,7 @@ class VoiceHermesIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(manifest)
         self.assertEqual(manifest.name, "mistral-acp-voice")
         self.assertEqual(manifest.kind, "standalone")
-        self.assertEqual(manifest.version, "1.3.0")
+        self.assertEqual(manifest.version, "2.0.0")
         self.assertIsNone(requires_hermes_error(manifest))
 
         plugins_root = self.tmp / "plugins"

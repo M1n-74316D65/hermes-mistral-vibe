@@ -109,7 +109,7 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(manifest)
         self.assertEqual(manifest.name, PLUGIN_ID)
         self.assertEqual(manifest.kind, "standalone")
-        self.assertEqual(manifest.version, "1.3.0")
+        self.assertEqual(manifest.version, "2.0.0")
         self.assertIsNone(requires_hermes_error(manifest))
         self.assertEqual(manifest.provides_tools, ["mistral_ocr"])
         if hasattr(manifest, "provides_web_providers"):
@@ -155,7 +155,7 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
                 with self.assertNoLogs("hermes_cli.plugins", level="WARNING"):
                     manifest = parse_manifest_file(manifest_path, plugin_dir, "user", "")
                 self.assertIsNotNone(manifest)
-                self.assertEqual(manifest.version, "1.3.0")
+                self.assertEqual(manifest.version, "2.0.0")
                 self.assertEqual(manifest.requires_hermes, ">=1.0.0")
                 self.assertIsNone(requires_hermes_error(manifest))
 

@@ -1,6 +1,6 @@
 name: mistral-acp-voice
 kind: standalone
-version: "1.3.0"
+version: "2.0.0"
 description: Local Mistral Vibe ACP voice (Voxtral TTS and STT) using Vibe's own sign-in.
 requires_hermes: ">=1.0.0"
 config_schema:
