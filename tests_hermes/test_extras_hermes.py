@@ -118,7 +118,7 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
             validate_config_schema(
                 PLUGIN_ID,
                 manifest.config_schema,
-                {"enable_web_search": True, "enable_ocr": True, "enable_status": True},
+                {"enable_web_search": True, "enable_ocr": True, "enable_status": True, "enable_web_extract": True},
             ),
             [],
         )
@@ -126,10 +126,11 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
             validate_config_schema(
                 PLUGIN_ID,
                 manifest.config_schema,
-                {"enable_web_search": False, "enable_ocr": False, "enable_status": False},
+                {"enable_web_search": False, "enable_ocr": False, "enable_status": False, "enable_web_extract": False},
             ),
             [],
         )
+        self.assertIn("enable_web_extract", manifest.config_schema)
 
         plugins_root = self.tmp / "plugins"
         nested = plugins_root / "mistral-acp"
@@ -160,7 +161,10 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
 
     def test_plugin_manager_registers_all_surfaces_and_honors_toggles(self):
         manager, _, web_reg, tool_reg, _ = self._load_extras_via_manager(label="all-on")
-        self.assertIsNotNone(web_reg.get_provider("mistral-acp"))
+        prov = web_reg.get_provider("mistral-acp")
+        self.assertIsNotNone(prov)
+        self.assertTrue(prov.supports_search())
+        self.assertTrue(prov.supports_extract())
         self.assertIsNotNone(tool_reg.get_entry("mistral_ocr"))
         self.assertIn("vibe-status", manager._plugin_commands)
         self.assertIn("vibe-status", manager._cli_commands)
@@ -171,22 +175,28 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
         self.assertNotIn("vibe-status", manager._cli_commands)
 
         cases = (
-            ("enable_web_search", False, True, True),
-            ("enable_ocr", True, False, True),
-            ("enable_status", True, True, False),
+            ({"enable_web_search": False}, True, False, True, True, True),
+            ({"enable_web_extract": False}, True, True, False, True, True),
+            ({"enable_web_search": False, "enable_web_extract": False}, False, False, False, True, True),
+            ({"enable_ocr": False}, True, True, True, False, True),
+            ({"enable_status": False}, True, True, True, True, False),
         )
-        for toggle, expect_web, expect_ocr, expect_status in cases:
-            with self.subTest(disabled=toggle):
+        for idx, (settings, expect_web, expect_search, expect_extract, expect_ocr, expect_status) in enumerate(cases):
+            with self.subTest(settings=settings):
                 sub_mgr, _, sub_web, sub_tool, _ = self._load_extras_via_manager(
                     config_payload={
                         "plugins": {
                             "enabled": [PLUGIN_ID],
-                            "entries": {PLUGIN_ID: {"settings": {toggle: False}}},
+                            "entries": {PLUGIN_ID: {"settings": settings}},
                         }
                     },
-                    label=f"off-{toggle}",
+                    label=f"off-{idx}",
                 )
-                self.assertEqual(sub_web.get_provider("mistral-acp") is not None, expect_web)
+                sub_prov = sub_web.get_provider("mistral-acp")
+                self.assertEqual(sub_prov is not None, expect_web)
+                if sub_prov is not None:
+                    self.assertEqual(sub_prov.supports_search(), expect_search)
+                    self.assertEqual(sub_prov.supports_extract(), expect_extract)
                 self.assertEqual(sub_tool.get_entry("mistral_ocr") is not None, expect_ocr)
                 self.assertEqual("vibe-status" in sub_mgr._plugin_commands, expect_status)
                 self.assertEqual("vibe-status" in sub_mgr._cli_commands, expect_status)
@@ -385,6 +395,33 @@ class ExtrasHermesIntegrationTest(unittest.TestCase):
         mock_search.assert_not_called()
         mock_ocr.assert_not_called()
         mock_status.assert_not_called()
+
+    def test_ocr_file_safety_blocks_env_and_hermes_auth_json(self):
+        _, module, _, tool_reg, home = self._load_extras_via_manager(label="ocr-safety")
+        env_file = self.tmp / ".env"
+        env_file.write_text("SECRET_KEY=supersecret\n", encoding="utf-8")
+        auth_file = home / "auth.json"
+        auth_file.write_text('{"token":"supersecret"}', encoding="utf-8")
+        symlink_auth = self.tmp / "innocent.pdf"
+        symlink_auth.symlink_to(auth_file)
+
+        with patch.object(module._extras, "pool_home", return_value=str(home)), \
+                patch.object(module._extras, "call_ocr", side_effect=AssertionError("must not call")):
+            for blocked_path in (env_file, auth_file, symlink_auth):
+                with self.subTest(path=blocked_path.name):
+                    raw = tool_reg.dispatch("mistral_ocr", {"file_path": str(blocked_path)})
+                    payload = json.loads(raw)
+                    self.assertFalse(payload["success"])
+                    self.assertEqual(payload["error"], "Access to OCR file path is denied")
+                    self.assertNotIn(str(blocked_path), raw)
+                    self.assertNotIn(blocked_path.name, raw)
+
+    def test_origin_http_error_compatibility(self):
+        from plugins.web._common import is_origin_http_error
+
+        self.assertTrue(is_origin_http_error("HTTP 404 from origin"))
+        self.assertTrue(is_origin_http_error("HTTP 503 from origin"))
+        self.assertFalse(is_origin_http_error("Web fetch URL host is not allowed"))
 
 
 if __name__ == "__main__":

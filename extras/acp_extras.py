@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 PROVIDER_NAME = "mistral-acp"
 WEB_SEARCH_RPC = "_hermes/v1/web_search"
+WEB_FETCH_RPC = "_hermes/v1/web_fetch"
 OCR_RPC = "_hermes/v1/ocr"
 STATUS_RPC = "_hermes/v1/status"
 MODELS_RPC = "_hermes/v1/models"
@@ -35,6 +36,10 @@ CLOSE_SECONDS = 5.0
 MAX_DOCTOR_OUTPUT_BYTES = 16 * 1024
 MAX_WEB_SEARCH_QUERY_CHARS = 2_000
 MAX_WEB_SEARCH_LIMIT = 20
+MAX_WEB_FETCH_URLS = 10
+DEFAULT_WEB_FETCH_MAX_CHARS = 100_000
+MAX_WEB_FETCH_MAX_CHARS = 500_000
+DEFAULT_WEB_FETCH_TIMEOUT = 30.0
 MAX_OCR_DOCUMENT_BYTES = 25 * 1024 * 1024
 MAX_OCR_DOCUMENT_B64_BYTES = 34 * 1024 * 1024
 ALLOWED_OCR_MIMES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -254,6 +259,48 @@ def _validate_ocr_url(raw_url):
         if (not addr.is_global or addr.is_loopback or addr.is_private or addr.is_link_local
                 or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
             raise ValueError("OCR document URL host is not allowed")
+    return url
+
+
+def validate_web_fetch_url(raw_url):
+    """Validate a public http(s):// web fetch URL without echoing it in errors."""
+    if not isinstance(raw_url, str):
+        raise ValueError("Invalid web fetch URL")
+    if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in raw_url):
+        raise ValueError("Invalid web fetch URL")
+    url = raw_url.strip()
+    if not url or len(url) > 2048 or _WS_OR_CTRL_RE.search(url):
+        raise ValueError("Invalid web fetch URL")
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise ValueError("Invalid web fetch URL") from None
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Invalid web fetch URL")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("Invalid web fetch URL")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Invalid web fetch URL") from None
+    hostname = parsed.hostname
+    if not hostname or "%" in hostname:
+        raise ValueError("Invalid web fetch URL")
+    host_cmp = hostname.lower().rstrip(".")
+    if host_cmp == "localhost" or host_cmp.endswith(".localhost"):
+        raise ValueError("Web fetch URL host is not allowed")
+    try:
+        addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        if _is_numeric_host_literal(host_cmp):
+            raise ValueError("Web fetch URL host is not allowed") from None
+        addr = None
+    if addr is not None:
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if (not addr.is_global or addr.is_loopback or addr.is_private or addr.is_link_local
+                or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+            raise ValueError("Web fetch URL host is not allowed")
     return url
 
 
@@ -675,6 +722,51 @@ def call_web_search(query, *, limit=5, model=None, timeout=DEFAULT_TIMEOUT):
         "sources": sources,
         "model": resp_model if isinstance(resp_model, str) and resp_model else validated_model,
     }
+
+
+def call_web_fetch(urls, *, max_chars=DEFAULT_WEB_FETCH_MAX_CHARS, timeout=DEFAULT_WEB_FETCH_TIMEOUT):
+    """Fetch public http(s) URLs via local Vibe ACP SSRF-safe web_fetch."""
+    home, launcher = _require_local_launcher()
+    if not isinstance(urls, list) or not (1 <= len(urls) <= MAX_WEB_FETCH_URLS):
+        raise ValueError("Invalid web fetch request parameters")
+    validated_urls = [validate_web_fetch_url(u) for u in urls]
+    if not (isinstance(max_chars, int) and not isinstance(max_chars, bool)
+            and 100 <= max_chars <= MAX_WEB_FETCH_MAX_CHARS):
+        raise ValueError("Invalid web fetch maxChars")
+    bounded_timeout = _validate_timeout(timeout, minimum=1, maximum=120, label="web fetch")
+    deadline = monotonic() + bounded_timeout
+    with _lease_worker(home, launcher, deadline) as worker:
+        result = worker.request(
+            WEB_FETCH_RPC,
+            {
+                "sessionId": worker.session["sessionId"],
+                "urls": validated_urls,
+                "maxChars": max_chars,
+                "timeout": bounded_timeout,
+            },
+            deadline=deadline,
+        )
+    if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+        raise RuntimeError("Mistral Vibe returned an invalid web fetch response")
+    raw_results = result["results"]
+    if len(raw_results) != len(validated_urls):
+        raise RuntimeError("Mistral Vibe returned an invalid web fetch response")
+    items = []
+    for req_url, entry in zip(validated_urls, raw_results):
+        if not isinstance(entry, dict):
+            raise RuntimeError("Mistral Vibe returned an invalid web fetch response")
+        title = entry.get("title")
+        content = entry.get("content")
+        err = entry.get("error")
+        item = {
+            "url": req_url,
+            "title": title if isinstance(title, str) else "",
+            "content": content if isinstance(content, str) else "",
+        }
+        if isinstance(err, str) and err:
+            item["error"] = _sanitize_error_text(err) or "Web fetch failed"
+        items.append(item)
+    return items
 
 
 def call_ocr(

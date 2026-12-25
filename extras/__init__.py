@@ -64,6 +64,11 @@ _SAFE_VALUE_ERRORS = frozenset({
     "Invalid OCR extract_header flag",
     "Invalid OCR extract_footer flag",
     "Invalid include_billing flag",
+    "Invalid web fetch request parameters",
+    "Invalid web fetch URL",
+    "Web fetch URL host is not allowed",
+    "Invalid web fetch maxChars",
+    "Invalid web fetch timeout",
 })
 _EXTENSION_MIME_MAP = {
     ".pdf": "application/pdf",
@@ -163,7 +168,11 @@ def _detect_mime(path, data):
 
 
 class MistralACPWebSearchProvider(WebSearchProvider):
-    """Mistral web search backed by the local authenticated Mistral Vibe ACP session."""
+    """Mistral web search and extract backed by the local authenticated Mistral Vibe ACP session."""
+
+    def __init__(self, *, search_enabled=True, extract_enabled=True):
+        self._search_enabled = bool(search_enabled)
+        self._extract_enabled = bool(extract_enabled)
 
     @property
     def name(self):
@@ -177,10 +186,10 @@ class MistralACPWebSearchProvider(WebSearchProvider):
         return _is_available()
 
     def supports_search(self):
-        return True
+        return self._search_enabled
 
     def supports_extract(self):
-        return False
+        return self._extract_enabled
 
     def is_keyless_available(self):
         return False
@@ -210,6 +219,68 @@ class MistralACPWebSearchProvider(WebSearchProvider):
         except Exception as exc:
             return {"success": False, "error": _format_exception(exc, "web search")}
 
+    def extract(self, urls, **kwargs):
+        if not isinstance(urls, list) or not urls:
+            return []
+        if _extras.pool_home() is None:
+            return [
+                {"url": u if isinstance(u, str) else "", "title": "", "content": "", "error": _LOCAL_PROFILE_ERROR}
+                for u in urls
+            ]
+        raw_max = kwargs.get("max_chars")
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 100:
+            max_chars = min(raw_max, _extras.MAX_WEB_FETCH_MAX_CHARS)
+        else:
+            max_chars = _extras.DEFAULT_WEB_FETCH_MAX_CHARS
+
+        out = [None] * len(urls)
+        valid_items = []
+        for idx, raw_url in enumerate(urls):
+            safe_u = raw_url if isinstance(raw_url, str) else ""
+            try:
+                clean_u = _extras.validate_web_fetch_url(raw_url)
+            except ValueError as exc:
+                out[idx] = {
+                    "url": safe_u,
+                    "title": "",
+                    "content": "",
+                    "error": _format_exception(exc, "web fetch"),
+                }
+                continue
+            valid_items.append((idx, clean_u))
+
+        chunk_size = _extras.MAX_WEB_FETCH_URLS
+        for start in range(0, len(valid_items), chunk_size):
+            chunk = valid_items[start:start + chunk_size]
+            chunk_urls = [u for _, u in chunk]
+            try:
+                fetched = _extras.call_web_fetch(chunk_urls, max_chars=max_chars)
+            except Exception as exc:
+                err = _format_exception(exc, "web fetch")
+                for idx, u in chunk:
+                    out[idx] = {"url": u, "title": "", "content": "", "error": err}
+                continue
+            for pos, (idx, u) in enumerate(chunk):
+                entry = fetched[pos] if pos < len(fetched) and isinstance(fetched[pos], dict) else None
+                if entry is None:
+                    out[idx] = {"url": u, "title": "", "content": "", "error": "Mistral Vibe web fetch failed"}
+                    continue
+                err = entry.get("error")
+                item_url = entry.get("url") if isinstance(entry.get("url"), str) and entry.get("url") else u
+                if isinstance(err, str) and err:
+                    out[idx] = {"url": item_url, "title": "", "content": "", "error": err}
+                else:
+                    content = entry.get("content") if isinstance(entry.get("content"), str) else ""
+                    title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+                    out[idx] = {
+                        "url": item_url,
+                        "title": title,
+                        "content": content,
+                        "raw_content": content,
+                        "metadata": {"sourceURL": item_url, "title": title},
+                    }
+        return out
+
 
 def _handle_mistral_ocr(args, **kwargs):
     try:
@@ -238,6 +309,13 @@ def _handle_mistral_ocr(args, **kwargs):
             if not isinstance(file_path, (str, os.PathLike)):
                 return _ocr_error("Invalid OCR file path")
             path = Path(os.fspath(file_path))
+            try:
+                from agent.file_safety import get_read_block_error
+                blocked = get_read_block_error(str(path))
+            except ImportError:
+                blocked = None
+            if blocked:
+                return _ocr_error("Access to OCR file path is denied")
             if not path.is_file():
                 return _ocr_error("OCR file not found")
             size = path.stat().st_size
@@ -545,8 +623,12 @@ def _config_enabled(ctx, key):
 
 
 def register(ctx):
-    if _config_enabled(ctx, "enable_web_search"):
-        ctx.register_web_search_provider(MistralACPWebSearchProvider())
+    search_on = _config_enabled(ctx, "enable_web_search")
+    extract_on = _config_enabled(ctx, "enable_web_extract")
+    if search_on or extract_on:
+        ctx.register_web_search_provider(
+            MistralACPWebSearchProvider(search_enabled=search_on, extract_enabled=extract_on)
+        )
     if _config_enabled(ctx, "enable_ocr"):
         ctx.register_tool(
             name="mistral_ocr",

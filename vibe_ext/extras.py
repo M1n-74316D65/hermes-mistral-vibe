@@ -5,6 +5,7 @@ import binascii
 import importlib.metadata
 import ipaddress
 import math
+import re
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -13,10 +14,14 @@ from .common import (
     ALLOWED_OCR_DOC_MIMES,
     DEFAULT_OCR_MODEL,
     DEFAULT_STATUS_TIMEOUT,
+    DEFAULT_WEB_FETCH_MAX_CHARS,
+    DEFAULT_WEB_FETCH_TIMEOUT,
     DEFAULT_WEB_SEARCH_LIMIT,
     DEFAULT_WEB_SEARCH_MODEL,
     MAX_OCR_DOCUMENT_B64_BYTES,
     MAX_OCR_DOCUMENT_BYTES,
+    MAX_WEB_FETCH_MAX_CHARS,
+    MAX_WEB_FETCH_URLS,
     MAX_WEB_SEARCH_LIMIT,
     MAX_WEB_SEARCH_QUERY_CHARS,
     VALID_OCR_TABLE_FORMATS,
@@ -38,6 +43,22 @@ from .common import (
     platform_server_url,
 )
 from .http_pool import _resolve_adapter_config
+
+_ORIGIN_HTTP_STATUS_RE = re.compile(r"\b(?:HTTP|status)\s+([45]\d{2})\b", re.IGNORECASE)
+_MD_H1_RE = re.compile(r"^#\s+(.+)$")
+_WEB_FETCH_BLOCKED_MARKERS = (
+    "ssrf",
+    "loopback",
+    "private",
+    "internal",
+    "metadata",
+    "link-local",
+    "blocked",
+    "allowed",
+    "dns",
+    "resolve",
+    "denied_domains",
+)
 
 
 def validate_web_search_params(params):
@@ -251,8 +272,111 @@ def validate_status_params(params):
     return {"include_billing": include_billing, "timeout": timeout}
 
 
+def validate_web_fetch_url(raw_url):
+    """Validate a public http(s):// web fetch URL without echoing it in errors."""
+    if not isinstance(raw_url, str):
+        raise ValueError("Invalid web fetch URL")
+    if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in raw_url):
+        raise ValueError("Invalid web fetch URL")
+    url = raw_url.strip()
+    if not url or len(url) > 2048 or _WS_OR_CTRL_RE.search(url):
+        raise ValueError("Invalid web fetch URL")
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise ValueError("Invalid web fetch URL") from None
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Invalid web fetch URL")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("Invalid web fetch URL")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Invalid web fetch URL") from None
+    hostname = parsed.hostname
+    if not hostname or "%" in hostname:
+        raise ValueError("Invalid web fetch URL")
+    host_cmp = hostname.lower().rstrip(".")
+    if host_cmp == "localhost" or host_cmp.endswith(".localhost"):
+        raise ValueError("Web fetch URL host is not allowed")
+    try:
+        addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        if _is_numeric_host_literal(host_cmp):
+            raise ValueError("Web fetch URL host is not allowed") from None
+        addr = None
+    if addr is not None:
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if (not addr.is_global or addr.is_loopback or addr.is_private or addr.is_link_local
+                or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+            raise ValueError("Web fetch URL host is not allowed")
+    return url
+
+
+def validate_web_fetch_params(params):
+    """Validate hermes/v1/web_fetch request params without echoing untrusted URLs."""
+    if not isinstance(params, dict):
+        raise ValueError("Invalid web fetch request parameters")
+    raw_urls = params.get("urls")
+    if not isinstance(raw_urls, list) or not (1 <= len(raw_urls) <= MAX_WEB_FETCH_URLS):
+        raise ValueError("Invalid web fetch request parameters")
+    validated_urls = [validate_web_fetch_url(u) for u in raw_urls]
+    raw_max = params.get("maxChars")
+    if raw_max is None:
+        max_chars = DEFAULT_WEB_FETCH_MAX_CHARS
+    elif isinstance(raw_max, int) and not isinstance(raw_max, bool) and 100 <= raw_max <= MAX_WEB_FETCH_MAX_CHARS:
+        max_chars = raw_max
+    else:
+        raise ValueError("Invalid web fetch maxChars")
+    raw_timeout = params.get("timeout")
+    if raw_timeout is None:
+        timeout = DEFAULT_WEB_FETCH_TIMEOUT
+    elif (isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool)
+          and 1 <= raw_timeout <= 120 and math.isfinite(raw_timeout)):
+        timeout = float(raw_timeout)
+    else:
+        raise ValueError("Invalid web fetch timeout")
+    return {"urls": validated_urls, "max_chars": max_chars, "timeout": timeout}
+
+
+def _extract_markdown_title(content):
+    """Extract sanitized leading '# Heading' line (skipping Vibe's untrusted wrapper line if present)."""
+    if not isinstance(content, str):
+        return ""
+    skipped_wrapper = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not skipped_wrapper and stripped.startswith("<untrusted_web_content ") and stripped.endswith(">"):
+            skipped_wrapper = True
+            continue
+        match = _MD_H1_RE.match(stripped)
+        if not match:
+            return ""
+        cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in match.group(1))
+        cleaned = " ".join(cleaned.split())
+        return cleaned[:200]
+    return ""
+
+
+def _format_web_fetch_error(raw_msg):
+    """Map Vibe WebFetchError text to origin HTTP status or sanitized error without host/DNS leaks."""
+    text = raw_msg if isinstance(raw_msg, str) else ""
+    match = _ORIGIN_HTTP_STATUS_RE.search(text)
+    if match is not None:
+        return f"HTTP {match.group(1)} from origin"
+    lowered = text.lower()
+    if any(marker in lowered for marker in _WEB_FETCH_BLOCKED_MARKERS):
+        return "Web fetch URL host is not allowed"
+    if "proxy error" in lowered:
+        return "Web fetch network error"
+    return _sanitize_error_text(text) or "Web fetch failed"
+
+
 def make_extras_handlers(deps):
-    """Return (run_web_search_rpc, process_ocr_rpc, vibe_status_rpc) wired to the installed runtime."""
+    """Return (run_web_search_rpc, process_ocr_rpc, vibe_status_rpc, run_web_fetch_rpc)."""
     adapters = deps["adapters"]
     attr_fn = deps["attr_fn"]
     get_timeout = deps["get_timeout"]
@@ -262,9 +386,14 @@ def make_extras_handlers(deps):
     httpx2_mod = deps["httpx2"]
     pydantic_mod = deps["pydantic"]
     provider_auth_required = deps["provider_auth_required"]
+    build_ssl_context = deps["build_ssl_context"]
     web_search_instructions = deps["web_search_instructions"]
     web_search_error = deps["web_search_error"]
     parse_web_search_response = deps["parse_web_search_response"]
+    web_fetch_args = deps["web_fetch_args"]
+    web_fetch_error = deps["web_fetch_error"]
+    resolved_web_fetch_config = deps["resolved_web_fetch_config"]
+    run_web_fetch = deps["run_web_fetch"]
     subscription_result = deps["subscription_result"]
     budget_result = deps["budget_result"]
     run_mistral_http = deps["run_mistral_http"]
@@ -553,4 +682,81 @@ def make_extras_handlers(deps):
             unauthorized_fn=lambda: signed_out("http_unauthorized"),
         )
 
-    return run_web_search_rpc, process_ocr_rpc, vibe_status_rpc
+    async def run_web_fetch_rpc(agent, params):
+        try:
+            req = validate_web_fetch_params(params)
+        except ValueError as exc:
+            raise invalid_exc(str(exc)) from None
+        attr_fn(agent, "_get_session")(params.get("sessionId"))
+        fetch_cfg = resolved_web_fetch_config({
+            "allow_loopback": False,
+            "private_hosts": [],
+            "allowed_ports": [80, 443],
+            "timeout_seconds": max(1, min(120, int(req["timeout"]))),
+        })
+        ssl_ctx = build_ssl_context()
+        sem = asyncio.Semaphore(4)
+        results_by_idx = {}
+
+        async def fetch_one(idx, url):
+            async with sem:
+                try:
+                    res = await run_web_fetch(
+                        web_fetch_args(url=url, timeout=fetch_cfg.timeout_seconds),
+                        config=fetch_cfg,
+                        ssl_context=ssl_ctx,
+                    )
+                except web_fetch_error as exc:
+                    results_by_idx[idx] = {
+                        "url": url,
+                        "title": "",
+                        "content": "",
+                        "error": _format_web_fetch_error(str(exc)),
+                    }
+                    return
+                except httpx2_mod.TransportError:
+                    results_by_idx[idx] = {
+                        "url": url,
+                        "title": "",
+                        "content": "",
+                        "error": "Web fetch network error",
+                    }
+                    return
+                except TimeoutError:
+                    results_by_idx[idx] = {
+                        "url": url,
+                        "title": "",
+                        "content": "",
+                        "error": "Web fetch timed out",
+                    }
+                    return
+                raw_content = getattr(res, "content", None)
+                content_str = raw_content if isinstance(raw_content, str) else ""
+                content_type = str(getattr(res, "content_type", "") or "").lower()
+                title = (
+                    _extract_markdown_title(content_str)
+                    if ("html" in content_type or "markdown" in content_type)
+                    else ""
+                )
+                results_by_idx[idx] = {
+                    "url": url,
+                    "title": title,
+                    "content": content_str[:req["max_chars"]],
+                }
+
+        try:
+            async with get_timeout()(req["timeout"]):
+                await asyncio.gather(*(fetch_one(i, u) for i, u in enumerate(req["urls"])))
+        except TimeoutError:
+            pass
+
+        results = [
+            results_by_idx.get(
+                i,
+                {"url": u, "title": "", "content": "", "error": "Web fetch timed out"},
+            )
+            for i, u in enumerate(req["urls"])
+        ]
+        return {"results": results}
+
+    return run_web_search_rpc, process_ocr_rpc, vibe_status_rpc, run_web_fetch_rpc

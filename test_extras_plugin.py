@@ -264,6 +264,10 @@ class ExtrasPluginTransportTest(unittest.TestCase):
             "    type: boolean",
             "    default: true",
             "    description: Register the /vibe-status slash command and hermes vibe-status CLI command.",
+            "  enable_web_extract:",
+            "    type: boolean",
+            "    default: true",
+            "    description: Enable web URL extraction (web_extract) via Mistral Vibe's SSRF-safe web_fetch.",
         ]
         self.assertEqual([line for line in lines if line], expected_lines)
 
@@ -852,7 +856,7 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
         self.assertEqual(provider.name, "mistral-acp")
         self.assertEqual(provider.display_name, "Mistral Vibe ACP (Web Search)")
         self.assertTrue(provider.supports_search())
-        self.assertFalse(provider.supports_extract())
+        self.assertTrue(provider.supports_extract())
         self.assertFalse(provider.is_keyless_available())
 
         # is_available() reflects both pool_home and resolve_launcher, and swallows exceptions.
@@ -1407,18 +1411,222 @@ class ExtrasPluginRegistrationTest(unittest.TestCase):
         self.assertIs(rec["cli"][0]["handler_fn"], self.plugin._run_vibe_status_cli)
 
         # Explicit None stays enabled.
-        rec_none = collect({"enable_web_search": None, "enable_ocr": None, "enable_status": None})
+        rec_none = collect({
+            "enable_web_search": None,
+            "enable_web_extract": None,
+            "enable_ocr": None,
+            "enable_status": None,
+        })
         self.assertEqual((len(rec_none["web"]), len(rec_none["tools"]), len(rec_none["commands"]), len(rec_none["cli"])), (1, 1, 1, 1))
+        self.assertTrue(rec_none["web"][0].supports_search())
+        self.assertTrue(rec_none["web"][0].supports_extract())
 
         # Disable each flag individually.
         rec_no_ws = collect({"enable_web_search": False})
-        self.assertEqual((len(rec_no_ws["web"]), len(rec_no_ws["tools"]), len(rec_no_ws["commands"]), len(rec_no_ws["cli"])), (0, 1, 1, 1))
+        self.assertEqual((len(rec_no_ws["web"]), len(rec_no_ws["tools"]), len(rec_no_ws["commands"]), len(rec_no_ws["cli"])), (1, 1, 1, 1))
+        self.assertFalse(rec_no_ws["web"][0].supports_search())
+        self.assertTrue(rec_no_ws["web"][0].supports_extract())
+
+        rec_no_extract = collect({"enable_web_extract": False})
+        self.assertEqual((len(rec_no_extract["web"]), len(rec_no_extract["tools"]), len(rec_no_extract["commands"]), len(rec_no_extract["cli"])), (1, 1, 1, 1))
+        self.assertTrue(rec_no_extract["web"][0].supports_search())
+        self.assertFalse(rec_no_extract["web"][0].supports_extract())
+
+        rec_no_web = collect({"enable_web_search": False, "enable_web_extract": False})
+        self.assertEqual((len(rec_no_web["web"]), len(rec_no_web["tools"]), len(rec_no_web["commands"]), len(rec_no_web["cli"])), (0, 1, 1, 1))
 
         rec_no_ocr = collect({"enable_ocr": False})
         self.assertEqual((len(rec_no_ocr["web"]), len(rec_no_ocr["tools"]), len(rec_no_ocr["commands"]), len(rec_no_ocr["cli"])), (1, 0, 1, 1))
 
         rec_no_status = collect({"enable_status": False})
         self.assertEqual((len(rec_no_status["web"]), len(rec_no_status["tools"]), len(rec_no_status["commands"]), len(rec_no_status["cli"])), (1, 1, 0, 0))
+
+    def test_ocr_file_safety_denies_without_opening_or_echoing(self):
+        secret_path = self.tmp / "secret_creds.env"
+        secret_path.write_bytes(b"%PDF-1.4\nSECRET\n")
+        fake_safety = types.ModuleType("agent.file_safety")
+        seen_paths = []
+
+        def fake_block(path_str):
+            seen_paths.append(path_str)
+            return f"Access denied: {path_str} is a secret file"
+
+        fake_safety.get_read_block_error = fake_block
+        with patch.dict(sys.modules, {"agent.file_safety": fake_safety}), \
+                patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_ocr", side_effect=AssertionError("must not call")), \
+                patch("builtins.open", side_effect=AssertionError("must not open")):
+            raw = self.plugin._handle_mistral_ocr({"file_path": str(secret_path)})
+        res = json.loads(raw)
+        self.assertEqual(seen_paths, [str(secret_path)])
+        self.assertFalse(res["success"])
+        self.assertEqual(res["error"], "Access to OCR file path is denied")
+        self.assertNotIn(str(secret_path), raw)
+        self.assertNotIn("secret_creds.env", raw)
+
+    def test_web_fetch_url_validation_and_call_web_fetch(self):
+        self.assertEqual(self.extras.WEB_FETCH_RPC, "_hermes/v1/web_fetch")
+        self.assertEqual(self.extras.MAX_WEB_FETCH_URLS, 10)
+        self.assertEqual(self.extras.DEFAULT_WEB_FETCH_MAX_CHARS, 100_000)
+        self.assertEqual(self.extras.MAX_WEB_FETCH_MAX_CHARS, 500_000)
+        self.assertEqual(self.extras.DEFAULT_WEB_FETCH_TIMEOUT, 30.0)
+
+        self.assertEqual(self.extras.validate_web_fetch_url("https://example.com/a"), "https://example.com/a")
+        self.assertEqual(self.extras.validate_web_fetch_url("http://example.com/b"), "http://example.com/b")
+        for bad in (
+            "file:///etc/passwd",
+            "https://user:pass@example.com/",
+            "http://localhost/",
+            "http://127.0.0.1/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/",
+            "http://100.64.0.1/",
+            "http://0x7f000001/",
+            "http://0177.0.0.1/",
+            "http://2130706433/",
+            "http://[::ffff:127.0.0.1]/",
+            "https://example.com/\u200bx",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    self.extras.validate_web_fetch_url(bad)
+                self.assertNotIn(bad, str(ctx.exception))
+
+        # Fail closed when pool_home() is None.
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "resolve_launcher", return_value="/usr/bin/true"):
+            with self.assertRaises(RuntimeError):
+                self.extras.call_web_fetch(["https://example.com/"])
+
+        seen_requests = []
+
+        class _FetchWorker:
+            def __init__(self):
+                self.session = {"sessionId": "wf-sess"}
+
+            def request(self, method, params, *, deadline):
+                seen_requests.append((method, params))
+                return {
+                    "results": [
+                        {"url": "https://example.com/1", "title": "One", "content": "Hello"},
+                        {"url": "https://example.com/2", "title": "", "content": "", "error": "HTTP 404 from origin\u200b"},
+                    ]
+                }
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def fake_lease(home, launcher, deadline):
+            yield _FetchWorker()
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "resolve_launcher", return_value="/usr/bin/true"), \
+                patch.object(self.extras, "_lease_worker", fake_lease):
+            items = self.extras.call_web_fetch(
+                ["https://example.com/1", "https://example.com/2"],
+                max_chars=500,
+                timeout=15.0,
+            )
+            with self.assertRaises(ValueError):
+                self.extras.call_web_fetch(["https://example.com/1"], max_chars=True)
+            with self.assertRaises(ValueError):
+                self.extras.call_web_fetch([f"https://example.com/{i}" for i in range(11)])
+
+        self.assertEqual(seen_requests, [(
+            "_hermes/v1/web_fetch",
+            {
+                "sessionId": "wf-sess",
+                "urls": ["https://example.com/1", "https://example.com/2"],
+                "maxChars": 500,
+                "timeout": 15.0,
+            },
+        )])
+        self.assertEqual(items, [
+            {"url": "https://example.com/1", "title": "One", "content": "Hello"},
+            {"url": "https://example.com/2", "title": "", "content": "", "error": "HTTP 404 from origin"},
+        ])
+
+    def test_web_search_provider_extract_contract(self):
+        provider = self.plugin.MistralACPWebSearchProvider()
+        self.assertTrue(provider.supports_search())
+        self.assertTrue(provider.supports_extract())
+        search_only = self.plugin.MistralACPWebSearchProvider(search_enabled=True, extract_enabled=False)
+        self.assertTrue(search_only.supports_search())
+        self.assertFalse(search_only.supports_extract())
+        extract_only = self.plugin.MistralACPWebSearchProvider(search_enabled=False, extract_enabled=True)
+        self.assertFalse(extract_only.supports_search())
+        self.assertTrue(extract_only.supports_extract())
+
+        self.assertEqual(provider.extract([]), [])
+        self.assertEqual(provider.extract("not-a-list"), [])
+
+        # Fail closed when pool_home() is None.
+        with patch.object(self.extras, "pool_home", return_value=None), \
+                patch.object(self.extras, "call_web_fetch", side_effect=AssertionError("must not call")):
+            denied = provider.extract(["https://example.com/a", 123])
+        self.assertEqual(denied, [
+            {"url": "https://example.com/a", "title": "", "content": "", "error": self.plugin._LOCAL_PROFILE_ERROR},
+            {"url": "", "title": "", "content": "", "error": self.plugin._LOCAL_PROFILE_ERROR},
+        ])
+
+        # Mixed valid + SSRF-blocked + >10 valid URLs preserves order, chunks by 10, clamps max_chars.
+        urls = ["http://127.0.0.1/secret"] + [f"https://example.com/p{i}" for i in range(12)] + ["file:///etc/passwd"]
+        seen_chunks = []
+
+        def fake_call_web_fetch(chunk, *, max_chars=100_000, timeout=30.0):
+            seen_chunks.append((list(chunk), max_chars))
+            out = []
+            for u in chunk:
+                if u.endswith("/p3"):
+                    out.append({"url": u, "title": "", "content": "", "error": "HTTP 404 from origin"})
+                else:
+                    out.append({"url": u, "title": f"T-{u[-2:]}", "content": f"Body-{u}"})
+            return out
+
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_web_fetch", side_effect=fake_call_web_fetch):
+            results = provider.extract(urls, max_chars=999_999)
+
+        self.assertEqual(len(seen_chunks), 2)
+        self.assertEqual(len(seen_chunks[0][0]), 10)
+        self.assertEqual(len(seen_chunks[1][0]), 2)
+        self.assertEqual(seen_chunks[0][1], 500_000)
+        self.assertEqual(seen_chunks[1][1], 500_000)
+        self.assertEqual([r["url"] for r in results], urls)
+        self.assertEqual(results[0], {
+            "url": "http://127.0.0.1/secret",
+            "title": "",
+            "content": "",
+            "error": "Web fetch URL host is not allowed",
+        })
+        self.assertEqual(results[-1], {
+            "url": "file:///etc/passwd",
+            "title": "",
+            "content": "",
+            "error": "Invalid web fetch URL",
+        })
+        self.assertEqual(results[1], {
+            "url": "https://example.com/p0",
+            "title": "T-p0",
+            "content": "Body-https://example.com/p0",
+            "raw_content": "Body-https://example.com/p0",
+            "metadata": {"sourceURL": "https://example.com/p0", "title": "T-p0"},
+        })
+        self.assertEqual(results[4], {
+            "url": "https://example.com/p3",
+            "title": "",
+            "content": "",
+            "error": "HTTP 404 from origin",
+        })
+
+        # Batch RPC exception maps cleanly without crashing or leaking secret text.
+        with patch.object(self.extras, "pool_home", return_value="/home/local"), \
+                patch.object(self.extras, "call_web_fetch", side_effect=RuntimeError("SECRET-WF-BOOM")):
+            failed = provider.extract(["https://example.com/only"])
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["url"], "https://example.com/only")
+        self.assertNotIn("SECRET-WF-BOOM", failed[0]["error"])
+        self.assertIn("RuntimeError", failed[0]["error"])
 
 
 class ExtrasSharedWorkerTest(unittest.TestCase):

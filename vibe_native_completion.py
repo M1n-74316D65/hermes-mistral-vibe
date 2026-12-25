@@ -58,6 +58,7 @@ MODELS_METHOD = _common.MODELS_METHOD
 TTS_METHOD = _common.TTS_METHOD
 STT_METHOD = _common.STT_METHOD
 WEB_SEARCH_METHOD = _common.WEB_SEARCH_METHOD
+WEB_FETCH_METHOD = _common.WEB_FETCH_METHOD
 OCR_METHOD = _common.OCR_METHOD
 STATUS_METHOD = _common.STATUS_METHOD
 
@@ -75,6 +76,10 @@ DEFAULT_WEB_SEARCH_MODEL = _common.DEFAULT_WEB_SEARCH_MODEL
 MAX_WEB_SEARCH_QUERY_CHARS = _common.MAX_WEB_SEARCH_QUERY_CHARS
 MAX_WEB_SEARCH_LIMIT = _common.MAX_WEB_SEARCH_LIMIT
 DEFAULT_WEB_SEARCH_LIMIT = _common.DEFAULT_WEB_SEARCH_LIMIT
+MAX_WEB_FETCH_URLS = _common.MAX_WEB_FETCH_URLS
+DEFAULT_WEB_FETCH_MAX_CHARS = _common.DEFAULT_WEB_FETCH_MAX_CHARS
+MAX_WEB_FETCH_MAX_CHARS = _common.MAX_WEB_FETCH_MAX_CHARS
+DEFAULT_WEB_FETCH_TIMEOUT = _common.DEFAULT_WEB_FETCH_TIMEOUT
 DEFAULT_OCR_MODEL = _common.DEFAULT_OCR_MODEL
 MAX_OCR_DOCUMENT_BYTES = _common.MAX_OCR_DOCUMENT_BYTES
 MAX_OCR_DOCUMENT_B64_BYTES = _common.MAX_OCR_DOCUMENT_B64_BYTES
@@ -143,6 +148,8 @@ validate_tts_params = _audio.validate_tts_params
 validate_stt_params = _audio.validate_stt_params
 
 validate_web_search_params = _extras.validate_web_search_params
+validate_web_fetch_url = _extras.validate_web_fetch_url
+validate_web_fetch_params = _extras.validate_web_fetch_params
 _validate_ocr_url = _extras._validate_ocr_url
 _validate_ocr_pages = _extras._validate_ocr_pages
 validate_ocr_params = _extras.validate_ocr_params
@@ -176,6 +183,12 @@ def install(agent_class):
     from vibe.acp.exceptions import InvalidRequestError
     from vibe.app_server._billing import BudgetResult, SubscriptionResult
     from vibe.app_server._unified_harness_backend_adapter import UnifiedHarnessBackendAdapter
+    from vibe.app_server.web_tools._web_fetch import (
+        WebFetchArgs,
+        WebFetchError,
+        resolved_web_fetch_config,
+        run_web_fetch,
+    )
     from vibe.app_server.web_tools._web_search import (
         WEB_SEARCH_INSTRUCTIONS,
         WebSearchError,
@@ -234,6 +247,10 @@ def install(agent_class):
         "web_search_instructions": WEB_SEARCH_INSTRUCTIONS,
         "web_search_error": WebSearchError,
         "parse_web_search_response": parse_web_search_response,
+        "web_fetch_args": WebFetchArgs,
+        "web_fetch_error": WebFetchError,
+        "resolved_web_fetch_config": resolved_web_fetch_config,
+        "run_web_fetch": run_web_fetch,
         "subscription_result": SubscriptionResult,
         "budget_result": BudgetResult,
         "rust_message": rust_message,
@@ -252,7 +269,7 @@ def install(agent_class):
 
     complete, list_models = _completion.make_completion_handlers(deps)
     synthesize_speech, transcribe_audio_rpc = _audio.make_audio_handlers(deps)
-    run_web_search_rpc, process_ocr_rpc, vibe_status_rpc = _extras.make_extras_handlers(deps)
+    run_web_search_rpc, process_ocr_rpc, vibe_status_rpc, run_web_fetch_rpc = _extras.make_extras_handlers(deps)
 
     original_init = UnifiedHarnessBackendAdapter.__init__
 
@@ -302,6 +319,14 @@ def install(agent_class):
             except Exception as exc:
                 raise RequestError.internal_error(
                     {"details": f"Hermes web search failed ({type(exc).__name__})"}) from exc
+        if method == WEB_FETCH_METHOD:
+            try:
+                return await run_web_fetch_rpc(self, params)
+            except RequestError:
+                raise
+            except Exception as exc:
+                raise RequestError.internal_error(
+                    {"details": f"Hermes web fetch failed ({type(exc).__name__})"}) from exc
         if method == OCR_METHOD:
             try:
                 return await process_ocr_rpc(self, params)

@@ -1273,5 +1273,269 @@ class VibeExtrasTest(unittest.TestCase):
         self.assertIsNone(res_nf_main["budget"])
 
 
+class VibeWebFetchTest(unittest.TestCase):
+    def setUp(self):
+        self.orig_init = Adapter.__init__
+        self.orig_mcp = Adapter._start_mcp_discovery
+        self.addCleanup(self._restore_adapter)
+
+    def _restore_adapter(self):
+        Adapter.__init__ = self.orig_init
+        Adapter._start_mcp_discovery = self.orig_mcp
+
+    def _make_patched_agent(self, session, *, run_web_fetch_fn=None, resolved_cfg_fn=None):
+        web_fetch_mod = importlib.import_module("vibe.app_server.web_tools._web_fetch")
+
+        class PatchedAgent(VibeAcpAgent):
+            async def ext_method(self, method, params):
+                raise RequestError.method_not_found(f"_{method}")
+
+            def _get_session(self, session_id):
+                if session_id != self._session.id:
+                    raise InvalidRequestError("Unknown session")
+                return self._session
+
+        def stub_init(adapter_self, session_id, cfg):
+            adapter_self._session = SimpleNamespace(session_id=session_id)
+            adapter_self._adapter_config = cfg
+
+        Adapter.__init__ = stub_init
+        patches = []
+        if run_web_fetch_fn is not None:
+            patches.append(patch.object(web_fetch_mod, "run_web_fetch", run_web_fetch_fn))
+        if resolved_cfg_fn is not None:
+            patches.append(patch.object(web_fetch_mod, "resolved_web_fetch_config", resolved_cfg_fn))
+        for p in patches:
+            p.start()
+        try:
+            VNC.install(PatchedAgent)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        agent = PatchedAgent.__new__(PatchedAgent)
+        agent._session = session
+        return agent
+
+    def test_validate_web_fetch_url_and_params(self):
+        self.assertEqual(VNC.WEB_FETCH_METHOD, "hermes/v1/web_fetch")
+        self.assertEqual(VNC.MAX_WEB_FETCH_URLS, 10)
+        self.assertEqual(VNC.DEFAULT_WEB_FETCH_MAX_CHARS, 100_000)
+        self.assertEqual(VNC.MAX_WEB_FETCH_MAX_CHARS, 500_000)
+        self.assertEqual(VNC.DEFAULT_WEB_FETCH_TIMEOUT, 30.0)
+
+        self.assertEqual(VNC.validate_web_fetch_url(" https://example.com/a "), "https://example.com/a")
+        self.assertEqual(VNC.validate_web_fetch_url("http://example.com/page"), "http://example.com/page")
+
+        bad_urls = [
+            None,
+            123,
+            "",
+            "   ",
+            "https://example.com/" + "a" * 2048,
+            "https://example.com/\u200bpage",
+            "https://example.com/a\nb",
+            "https://example.com/with space",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+            "https://user:pass@example.com/secret",
+            "https://@example.com/secret",
+            "https://example.com:99999/secret",
+            "https://[fe80::1%25eth0]/secret",
+            "http://localhost/admin",
+            "https://sub.localhost./admin",
+            "http://127.0.0.1/secret",
+            "http://[::1]/secret",
+            "http://[::ffff:127.0.0.1]/secret",
+            "http://10.0.0.1/internal",
+            "http://172.16.0.1/internal",
+            "http://192.168.1.1/internal",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/cgnat",
+            "http://0.0.0.0/",
+            "http://0x7f000001/",
+            "http://0177.0.0.1/",
+            "http://2130706433/",
+            "http://127.1/",
+        ]
+        for bad in bad_urls:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    VNC.validate_web_fetch_url(bad)
+                if isinstance(bad, str) and len(bad) > 3:
+                    self.assertNotIn(bad.strip(), str(ctx.exception))
+
+        parsed = VNC.validate_web_fetch_params({"urls": ["https://example.com/1"]})
+        self.assertEqual(parsed, {
+            "urls": ["https://example.com/1"],
+            "max_chars": 100_000,
+            "timeout": 30.0,
+        })
+        parsed_custom = VNC.validate_web_fetch_params({
+            "urls": ["http://example.com/1", "https://example.org/2"],
+            "maxChars": 500,
+            "timeout": 12,
+        })
+        self.assertEqual(parsed_custom, {
+            "urls": ["http://example.com/1", "https://example.org/2"],
+            "max_chars": 500,
+            "timeout": 12.0,
+        })
+
+        for bad_params in (
+            None,
+            [],
+            {},
+            {"urls": []},
+            {"urls": "https://example.com"},
+            {"urls": [f"https://example.com/{i}" for i in range(11)]},
+            {"urls": ["https://example.com"], "maxChars": True},
+            {"urls": ["https://example.com"], "maxChars": 99},
+            {"urls": ["https://example.com"], "maxChars": 500_001},
+            {"urls": ["https://example.com"], "maxChars": "500"},
+            {"urls": ["https://example.com"], "timeout": True},
+            {"urls": ["https://example.com"], "timeout": 0},
+            {"urls": ["https://example.com"], "timeout": 121},
+            {"urls": ["https://example.com"], "timeout": float("nan")},
+        ):
+            with self.subTest(bad_params=bad_params):
+                with self.assertRaises(ValueError):
+                    VNC.validate_web_fetch_params(bad_params)
+
+    def test_run_web_fetch_rpc_titles_errors_concurrency_and_strict_config(self):
+        web_fetch_mod = importlib.import_module("vibe.app_server.web_tools._web_fetch")
+        web_fetch_types = importlib.import_module("vibe.core.tools.builtins.web_fetch")
+        WebFetchError = web_fetch_mod.WebFetchError
+        WebFetchResult = web_fetch_types.WebFetchResult
+        real_resolve_cfg = web_fetch_mod.resolved_web_fetch_config
+
+        session = make_session()
+        seen_overrides = []
+        seen_args = []
+        active = 0
+        max_active = 0
+
+        def spy_resolve_cfg(overrides):
+            seen_overrides.append(dict(overrides))
+            return real_resolve_cfg(overrides)
+
+        async def fake_fetch(args, *, config, dns_resolver=None, ssl_context=None, http_transport=None):
+            nonlocal active, max_active
+            seen_args.append((args.url, args.timeout, config.allow_loopback, config.private_hosts,
+                              config.allowed_ports, ssl_context is not None))
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0.02)
+                if args.url.endswith("/html"):
+                    return WebFetchResult(
+                        url=args.url,
+                        content="#  Example\u200b   Title  \n\nBody text here.",
+                        content_type="text/html; charset=utf-8",
+                        was_truncated=False,
+                    )
+                if args.url.endswith("/wrapped"):
+                    return WebFetchResult(
+                        url=args.url,
+                        content=(
+                            f'<untrusted_web_content url="{args.url}" content_type="text/markdown">\n'
+                            "# " + ("T" * 250) + "\n\nWrapped body\n</untrusted_web_content>"
+                        ),
+                        content_type="text/markdown",
+                        was_truncated=False,
+                    )
+                if args.url.endswith("/404"):
+                    raise WebFetchError("The requested page was not found (HTTP 404).")
+                if args.url.endswith("/503"):
+                    raise WebFetchError("The remote server is temporarily unavailable (HTTP 503).")
+                if args.url.endswith("/ssrf"):
+                    raise WebFetchError("Access to private host 10.20.30.40 is blocked by policy.")
+                if args.url.endswith("/dns"):
+                    raise WebFetchError("DNS resolution failed for secret-internal.corp.")
+                if args.url.endswith("/net"):
+                    raise httpx2.ConnectError("internal proxy 10.0.0.5 refused")
+                if args.url.endswith("/timeout"):
+                    raise TimeoutError("raw internal timeout detail")
+                return WebFetchResult(
+                    url=args.url,
+                    content="# Not HTML\nplain body",
+                    content_type="text/plain",
+                    was_truncated=False,
+                )
+            finally:
+                active -= 1
+
+        agent = self._make_patched_agent(
+            session,
+            run_web_fetch_fn=fake_fetch,
+            resolved_cfg_fn=spy_resolve_cfg,
+        )
+        urls = [
+            "https://example.com/html",
+            "https://example.com/wrapped",
+            "https://example.com/plain",
+            "https://example.com/404",
+            "https://example.com/503",
+            "https://example.com/ssrf",
+            "https://example.com/dns",
+            "https://example.com/net",
+            "https://example.com/timeout",
+        ]
+        res = asyncio.run(agent.ext_method(VNC.WEB_FETCH_METHOD, {
+            "sessionId": session.id,
+            "urls": urls,
+            "maxChars": 120,
+            "timeout": 25,
+        }))
+        self.assertEqual(seen_overrides, [{
+            "allow_loopback": False,
+            "private_hosts": [],
+            "allowed_ports": [80, 443],
+            "timeout_seconds": 25,
+        }])
+        self.assertLessEqual(max_active, 4)
+        self.assertGreaterEqual(max_active, 2)
+        self.assertTrue(all(item[5] for item in seen_args))
+
+        by_url = {item["url"]: item for item in res["results"]}
+        self.assertEqual([item["url"] for item in res["results"]], urls)
+        self.assertEqual(by_url["https://example.com/html"]["title"], "Example Title")
+        self.assertEqual(by_url["https://example.com/html"]["content"], "#  Example\u200b   Title  \n\nBody text here.")
+        self.assertEqual(by_url["https://example.com/wrapped"]["title"], "T" * 200)
+        self.assertEqual(len(by_url["https://example.com/wrapped"]["content"]), 120)
+        self.assertEqual(by_url["https://example.com/plain"]["title"], "")
+        self.assertEqual(by_url["https://example.com/404"]["error"], "HTTP 404 from origin")
+        self.assertEqual(by_url["https://example.com/503"]["error"], "HTTP 503 from origin")
+        self.assertEqual(by_url["https://example.com/ssrf"]["error"], "Web fetch URL host is not allowed")
+        self.assertNotIn("10.20.30.40", by_url["https://example.com/ssrf"]["error"])
+        self.assertEqual(by_url["https://example.com/dns"]["error"], "Web fetch URL host is not allowed")
+        self.assertNotIn("secret-internal.corp", by_url["https://example.com/dns"]["error"])
+        self.assertEqual(by_url["https://example.com/net"]["error"], "Web fetch network error")
+        self.assertNotIn("10.0.0.5", by_url["https://example.com/net"]["error"])
+        self.assertEqual(by_url["https://example.com/timeout"]["error"], "Web fetch timed out")
+
+        # Unknown session rejected.
+        with self.assertRaises(InvalidRequestError):
+            asyncio.run(agent.ext_method(VNC.WEB_FETCH_METHOD, {
+                "sessionId": "bad-session",
+                "urls": ["https://example.com/html"],
+            }))
+
+        # Batch deadline produces per-URL timed out entries without crashing worker.
+        async def slow_fetch(args, *, config, dns_resolver=None, ssl_context=None, http_transport=None):
+            await asyncio.sleep(5)
+
+        agent_slow = self._make_patched_agent(session, run_web_fetch_fn=slow_fetch)
+        with patch.object(VNC, "_timeout", ShortWatchdog):
+            res_slow = asyncio.run(agent_slow.ext_method(VNC.WEB_FETCH_METHOD, {
+                "sessionId": session.id,
+                "urls": ["https://example.com/slow1", "https://example.com/slow2"],
+                "timeout": 10,
+            }))
+        self.assertEqual(res_slow["results"], [
+            {"url": "https://example.com/slow1", "title": "", "content": "", "error": "Web fetch timed out"},
+            {"url": "https://example.com/slow2", "title": "", "content": "", "error": "Web fetch timed out"},
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()

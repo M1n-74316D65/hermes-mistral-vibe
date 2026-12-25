@@ -20,3 +20,7 @@ config_schema:
     type: boolean
     default: true
     description: Register the /vibe-status slash command and hermes vibe-status CLI command.
+  enable_web_extract:
+    type: boolean
+    default: true
+    description: Enable web URL extraction (web_extract) via Mistral Vibe's SSRF-safe web_fetch.
